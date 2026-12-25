@@ -1,5 +1,5 @@
 import { getLanguage, t } from "../i18n/index.ts";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
@@ -102,6 +102,18 @@ export function InstallMonitorManager() {
     if (programs.length === 0 || programs.some((program) => program.id === selectedProgramId)) return;
     setSelectedProgramId(programs[0].id);
   }, [programs, selectedProgramId]);
+
+  // 进入页面即选中最新会话：否则右侧长期停在空态，用户必须先点一次才能看到差异报告。
+  // 用 ref 记住已尝试过的 id，避免读取失败时反复重试。
+  const autoSelected = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isTauri() || selectedSession || actionLoading || sessions.length === 0) return;
+    const latest = sessions.reduce((newest, session) =>
+      new Date(session.created_at).valueOf() > new Date(newest.created_at).valueOf() ? session : newest);
+    if (autoSelected.current === latest.id) return;
+    autoSelected.current = latest.id;
+    void select(latest.id);
+  }, [sessions, selectedSession, actionLoading, select]);
 
   const selectedProgram = programs.find((program) => program.id === selectedProgramId) ?? null;
   const activeSession = activeSessionId ? sessions.find((session) => session.id === activeSessionId) ?? null : null;

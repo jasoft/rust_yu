@@ -58,9 +58,11 @@ function ToolboxCard({ item, onOpen }: { item: ToolboxItem; onOpen: () => void }
   const Icon = item.icon;
   return (
     <button type="button" className="toolbox-card card-surface" onClick={onOpen}>
-      <span className={`toolbox-icon ${item.tone}`}><Icon size={20} /></span>
-      <span className="toolbox-card-copy"><strong>{item.title}</strong><span>{item.description}</span><small>{item.detail}</small></span>
-      <span className="toolbox-card-arrow" aria-hidden="true">›</span>
+      <span className="toolbox-card-top">
+        <span className={`toolbox-icon ${item.tone}`}><Icon size={18} /></span>
+        <span className={`toolbox-tag ${item.id === "inventory" ? "exclusive" : ""}`}>{item.detail}</span>
+      </span>
+      <span className="toolbox-card-copy"><strong>{item.title}</strong><span>{item.description}</span></span>
     </button>
   );
 }

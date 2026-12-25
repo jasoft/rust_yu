@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { completedSuccessfully, selectAvailableItem, shouldFinalizeSkippedCleanupLocally, toggleAllSelectableIds } from "./appWorkflow";
+import { completedSuccessfully, selectAvailableItem, selectRecommendedIds, shouldFinalizeSkippedCleanupLocally, toggleAllSelectableIds } from "./appWorkflow";
 
 describe("selectAvailableItem", () => {
   it("does not show details for an item hidden by filters", () => {
@@ -49,5 +49,22 @@ describe("toggleAllSelectableIds", () => {
 
   it("clears the selection when all cleanable items are selected", () => {
     expect(toggleAllSelectableIds(traces, new Set(["high", "low"]))).toEqual(new Set());
+  });
+});
+
+describe("selectRecommendedIds", () => {
+  const traces = [
+    { id: "high", confidence: "high" },
+    { id: "medium", confidence: "medium" },
+    { id: "low", confidence: "low" },
+    { id: "critical-high", confidence: "high", is_critical: true },
+  ];
+
+  it("selects only high-confidence items that are not protected", () => {
+    expect([...selectRecommendedIds(traces)]).toEqual(["high"]);
+  });
+
+  it("returns an empty selection when nothing is recommended", () => {
+    expect(selectRecommendedIds([{ id: "low", confidence: "low" }])).toEqual(new Set());
   });
 });

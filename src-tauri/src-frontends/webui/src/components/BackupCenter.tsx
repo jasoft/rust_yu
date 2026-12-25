@@ -91,28 +91,34 @@ export function BackupCenter() {
   );
 }
 
+// 会话压成单行：原型要求精简每张卡片里重复的说明文案，只保留名称、状态、时间与计数。
 function BackupCard({ session, busy, onRestore }: { session: BackupSessionInfo; busy: boolean; onRestore: () => void }) {
   const status = statusMeta[session.status];
   const canRestore = session.restorable_count > 0 && session.status !== "restored";
   return (
     <article className="backup-card">
       <div className="backup-card-main">
-        <div className="backup-card-icon"><Archive size={18} /></div>
-        <div className="backup-card-copy"><strong>{session.reason}</strong><small>{formatDate(session.created_at)}  {t("components.backupcenter.message_021")} {session.id.slice(0, 8)}</small></div>
-        <span className={`backup-status ${status.className}`}>{status.label}</span>
-      </div>
-      <div className="backup-card-meta">
-        <span>{t("components.backupcenter.message_022")} {session.item_count}  {t("app.message_167")}</span>
-        <span>{t("components.backupcenter.message_024")} {session.restorable_count}  {t("app.message_167")}</span>
-        <span>{t("components.backupcenter.message_026")} {formatBytes(session.bytes)}</span>
-        {session.failed_count > 0 && <span className="backup-failed-count">{t("app.message_108")} {session.failed_count}  {t("app.message_167")}</span>}
-      </div>
-      <div className="backup-card-action">
-        <span>{session.failed_count > 0 ? t("components.backupcenter.message_029") : t("components.backupcenter.message_030")}</span>
+        <div className="backup-card-icon"><Archive size={17} /></div>
+        <div className="backup-card-copy">
+          <div className="backup-card-title">
+            <strong>{session.reason}</strong>
+            <span className={`backup-status ${status.className}`}>{status.label}</span>
+          </div>
+          <small>
+            {formatDate(session.created_at)} {t("components.backupcenter.message_021")} {session.id.slice(0, 8)}
+            {" · "}{t("components.backupcenter.message_022")} {session.item_count}  {t("app.message_167")}
+            {" · "}{t("components.backupcenter.message_024")} {session.restorable_count}  {t("app.message_167")}
+            {" · "}{t("components.backupcenter.message_026")} {formatBytes(session.bytes)}
+          </small>
+        </div>
         <button type="button" className="secondary-button compact-button" disabled={!canRestore || busy} onClick={onRestore}>
-          {busy ? <Loader2 className="spinning" size={13} /> : <RotateCcw size={13} />}{busy ? t("components.backupcenter.message_031") : session.status === "restore_failed" ? t("components.backupcenter.message_032") : t("components.backupcenter.message_033")}
+          {busy ? <Loader2 className="spinning" size={13} /> : <RotateCcw size={13} />}
+          {busy ? t("components.backupcenter.message_031") : session.status === "restore_failed" ? t("components.backupcenter.message_032") : t("components.backupcenter.message_033")}
         </button>
       </div>
+      {session.failed_count > 0 && (
+        <p className="backup-card-note"><AlertTriangle size={13} />{t("app.message_108")} {session.failed_count}  {t("app.message_167")} · {t("components.backupcenter.message_029")}</p>
+      )}
     </article>
   );
 }

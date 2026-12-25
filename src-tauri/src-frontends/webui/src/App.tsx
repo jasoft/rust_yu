@@ -42,7 +42,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getProgramIconSources } from "./lib/icon";
 import { formatWindowsDate } from "./lib/date";
-import { completedSuccessfully, selectAvailableItem, shouldFinalizeSkippedCleanupLocally, toggleAllSelectableIds } from "./lib/appWorkflow";
+import { completedSuccessfully, selectAvailableItem, selectRecommendedIds, shouldFinalizeSkippedCleanupLocally } from "./lib/appWorkflow";
 import {
   countProgramsBySource,
   filterPrograms,
@@ -86,6 +86,7 @@ import {
   formatTraceType,
   formatUninstallEventLog,
   summarizeTraces,
+  traceCategory,
 } from "./components/uninstall/uninstallReport";
 import { activeCoverageCount, scanAreaLabel, scanStatusLabel } from "./lib/scanCoverage";
 import type {
@@ -789,6 +790,7 @@ export default function App() {
               batchActive={batchActive}
               onToggleBatch={toggleBatchSelection}
               onOpenBatch={openBatchUninstall}
+              onClearBatch={() => setBatchSelectedIds(new Set())}
               onRefresh={() => isTauriRuntime() && void reloadPrograms({ refresh: true })}
             />
           ) : activeAnalysisStage ? (
@@ -816,9 +818,8 @@ export default function App() {
                     if (next.has(id)) next.delete(id); else next.add(id);
                     return next;
                   })}
-                  onToggleAll={() => {
-                    setSelectedTraceIds((current) => toggleAllSelectableIds(traces, current));
-                  }}
+                  onSelectRecommended={() => setSelectedTraceIds(selectRecommendedIds(traces))}
+                  onClearSelection={() => setSelectedTraceIds(new Set())}
                   onRescan={handleManualScan}
                   onExit={exitAnalysisFlow}
                   onSkip={() => skipAnalysisCleanup()}
@@ -838,7 +839,7 @@ export default function App() {
               )}
             </AnalysisWorkflowFrame>
           ) : activeUninstallStage ? (
-            <UninstallWorkflowFrame stage={activeUninstallStage} program={workflowProgram}>
+            <UninstallWorkflowFrame stage={activeUninstallStage} program={workflowProgram} hasResidues={traces.length > 0}>
             {activeUninstallStage === "confirm" ? <ConfirmStage
               program={workflowProgram}
               onCancel={exitUninstallFlow}
@@ -856,9 +857,8 @@ export default function App() {
                 if (next.has(id)) next.delete(id); else next.add(id);
                 return next;
               })}
-              onToggleAll={() => {
-                setSelectedTraceIds((current) => toggleAllSelectableIds(traces, current));
-              }}
+              onSelectRecommended={() => setSelectedTraceIds(selectRecommendedIds(traces))}
+              onClearSelection={() => setSelectedTraceIds(new Set())}
               allowCancel={!uninstallJob}
               onCancel={exitUninstallFlow}
               onSkip={() => void skipCleanup()}
@@ -962,34 +962,66 @@ function TitleBar() {
   );
 }
 
-const navItems: { id: NavKey; label: string; icon: typeof Package }[] = [
-  // “证据与策略”入口已移除：它从来没有对应的渲染分支，点击只会让侧栏高亮、主区回落成
-  // 已安装应用列表，用户会以为功能坏了。它的能力已经分别落在“卸载记录”（报告与证据包导出）
-  // 和“备份与恢复”（清理前快照）里；tests/softwareInformationArchitecture.test.mjs 也锁定了
-  // 这个决策，不要再加回来。
-  { id: "apps", label: t("app.message_032"), icon: Grid2X2 },
-  { id: "health", label: t("app.message_033"), icon: Activity },
-  { id: "startup", label: t("app.message_034"), icon: Zap },
-  { id: "cleaner", label: t("app.message_035"), icon: Sparkles },
-  { id: "shredder", label: t("shredder.nav"), icon: FileWarning },
-  { id: "backups", label: t("app.message_036"), icon: ShieldCheck },
-  { id: "traces", label: t("app.message_037"), icon: Archive },
-  { id: "monitor", label: t("app.message_038"), icon: SquareActivity },
-  { id: "reports", label: t("app.message_040"), icon: FileText },
-  { id: "plugins", label: t("app.message_041"), icon: AppWindow },
-  { id: "tools", label: t("app.message_042"), icon: Wrench },
+type NavEntry = { id: NavKey; label: string; icon: typeof Package };
+
+// “证据与策略”入口已移除：它从来没有对应的渲染分支，点击只会让侧栏高亮、主区回落成
+// 已安装应用列表，用户会以为功能坏了。它的能力已经分别落在“卸载记录”（报告与证据包导出）
+// 和“备份与恢复”（清理前快照）里；tests/softwareInformationArchitecture.test.mjs 也锁定了
+// 这个决策，不要再加回来。
+// 13 项平铺在 800×600 最小窗口下会裁掉底部入口，按原型收拢为四组语义导航。
+const navGroups: { label: string; items: NavEntry[] }[] = [
+  {
+    label: t("nav.group.apps"),
+    items: [
+      { id: "apps", label: t("app.message_032"), icon: Grid2X2 },
+      { id: "health", label: t("app.message_033"), icon: Activity },
+      { id: "startup", label: t("app.message_034"), icon: Zap },
+    ],
+  },
+  {
+    label: t("nav.group.cleanup"),
+    items: [
+      { id: "cleaner", label: t("app.message_035"), icon: Sparkles },
+      { id: "traces", label: t("app.message_037"), icon: Archive },
+      { id: "shredder", label: t("shredder.nav"), icon: FileWarning },
+    ],
+  },
+  {
+    label: t("nav.group.evidence"),
+    items: [
+      { id: "backups", label: t("app.message_036"), icon: ShieldCheck },
+      { id: "monitor", label: t("app.message_038"), icon: SquareActivity },
+      { id: "reports", label: t("app.message_040"), icon: FileText },
+    ],
+  },
+  {
+    label: t("nav.group.tools"),
+    items: [
+      { id: "plugins", label: t("app.message_041"), icon: AppWindow },
+      { id: "tools", label: t("app.message_042"), icon: Wrench },
+    ],
+  },
+];
+
+const bottomNavItems: NavEntry[] = [
+  { id: "settings", label: t("app.message_043"), icon: Settings },
+  { id: "about", label: t("app.message_044"), icon: CircleHelp },
 ];
 
 function Sidebar({ active, developerModeEnabled, disabled, onNavigate }: { active: NavKey; developerModeEnabled: boolean; disabled: boolean; onNavigate: (key: NavKey) => void }) {
   return (
     <aside className="sidebar" aria-hidden={disabled}>
-      <nav>
-        {navItems.map((item) => <NavButton key={item.id} {...item} active={active === item.id} disabled={disabled} onClick={() => onNavigate(item.id)} />)}
+      <nav className="sidebar-scroll">
+        {navGroups.map((group) => (
+          <div className="nav-group" key={group.label}>
+            <span className="nav-group-label">{group.label}</span>
+            {group.items.map((item) => <NavButton key={item.id} {...item} active={active === item.id} disabled={disabled} onClick={() => onNavigate(item.id)} />)}
+          </div>
+        ))}
       </nav>
       <nav className="sidebar-bottom">
         {developerModeEnabled && <NavButton id="developer" label={t("developer.nav")} icon={FileCode2} active={active === "developer"} disabled={disabled} onClick={() => onNavigate("developer")} />}
-        <NavButton id="settings" label={t("app.message_043")} icon={Settings} active={active === "settings"} disabled={disabled} onClick={() => onNavigate("settings")} />
-        <NavButton id="about" label={t("app.message_044")} icon={CircleHelp} active={active === "about"} disabled={disabled} onClick={() => onNavigate("about")} />
+        {bottomNavItems.map((item) => <NavButton key={item.id} {...item} active={active === item.id} disabled={disabled} onClick={() => onNavigate(item.id)} />)}
       </nav>
     </aside>
   );
@@ -1004,8 +1036,8 @@ function NavButton({ id, label, icon: Icon, active, disabled, onClick }: { id: N
   return <button data-testid={`nav-${id}`} className={`nav-button ${active ? "active" : ""}`} disabled={disabled} onClick={onClick}><Icon size={17} /><span>{label}</span></button>;
 }
 
-function SectionHeader({ title, subtitle, action }: { title: string; subtitle?: string; action?: React.ReactNode }) {
-  return <div className="section-header"><div><h1>{title}</h1>{subtitle && <p>{subtitle}</p>}</div>{action}</div>;
+function SectionHeader({ title, subtitle, action, icon: Icon }: { title: string; subtitle?: string; action?: React.ReactNode; icon?: typeof Package }) {
+  return <div className="section-header"><div><h1>{Icon && <Icon size={20} />}{title}</h1>{subtitle && <p>{subtitle}</p>}</div>{action}</div>;
 }
 
 type ProgramGridColumnKey = "select" | "name" | "size" | "lastUsed" | "installed";
@@ -1087,6 +1119,7 @@ function AppsStage(props: {
   canDeepAnalyze: boolean;
   onForceUninstall: () => void;
   batchSelectedIds: Set<string>; batchActive: boolean; onToggleBatch: (id: string) => void; onOpenBatch: () => void;
+  onClearBatch: () => void;
 }) {
   const [gridState, setGridState] = useState<ProgramGridState>(readProgramGridState);
   const { batchActive, batchSelectedIds, onToggleBatch } = props;
@@ -1146,7 +1179,6 @@ function AppsStage(props: {
               <span className="program-grid-name-line">
                 {row.source?.is_broken_installation && <span className="program-grid-broken-icon" title={t("app.installation_status.broken")} aria-label={t("app.installation_status.broken")}><TriangleAlert size={14} /></span>}
                 <strong className={row.source?.is_broken_installation ? "program-grid-name-broken" : undefined}>{row.name}</strong>
-                {hasExplicitInstallLocation(row) && <span className="program-grid-analysis-badge">{t("app.deep_analysis.badge")}</span>}
               </span>
               <span className="program-grid-publisher">{row.publisher}</span>
             </span>
@@ -1215,9 +1247,19 @@ function AppsStage(props: {
       ? <div className="table-message">{t("app.message_057")}</div>
       : <div className="table-message">{t("app.message_058")}</div>;
 
+  // 检查器只展示列表里看不到的信息，避免同一份数据在左右两侧重复。
+  const selectedSource = props.selected?.source?.install_source;
+  const selectedSourceLabel = selectedSource === "msi"
+    ? t("common.format.msi")
+    : selectedSource === "store"
+      ? t("common.source.microsoft_store")
+      : selectedSource === "registry"
+        ? t("app.message_024")
+        : t("app.message_296");
+
   return (
     <div className="page apps-page">
-      <SectionHeader title={t("app.message_032")} action={<div className="header-actions"><button className="secondary-button compact-button" disabled={!props.batchActive && props.batchSelectedIds.size === 0} onClick={props.onOpenBatch}><ListChecks size={14} />{props.batchActive ? t("app.message_046") : t("app.message_047", { value0: props.batchSelectedIds.size ? ` (${props.batchSelectedIds.size})` : "" })}</button><button className="secondary-button compact-button" onClick={props.onForceUninstall}><Wrench size={14} />{t("app.message_048")}</button><button className="icon-button" disabled={props.loading || props.metadataLoading} title={props.metadataLoading ? t("app.message_049") : t("app.message_050")} onClick={props.onRefresh}><RefreshCw className={props.loading || props.metadataLoading ? "spinning" : ""} size={17} /></button></div>} />
+      <SectionHeader icon={Grid2X2} title={t("app.message_032")} subtitle={t("app.apps.subtitle")} action={<div className="header-actions">{props.batchActive && <button className="secondary-button compact-button" onClick={props.onOpenBatch}><ListChecks size={14} />{t("app.message_046")}</button>}<button className="secondary-button compact-button" onClick={props.onForceUninstall}><Wrench size={14} />{t("app.message_048")}</button><button className="icon-button" disabled={props.loading || props.metadataLoading} title={props.metadataLoading ? t("app.message_049") : t("app.message_050")} onClick={props.onRefresh}><RefreshCw className={props.loading || props.metadataLoading ? "spinning" : ""} size={17} /></button></div>} />
       <div className="toolbar">
         <label className="search-box"><Search size={16} /><input data-testid="program-search" value={props.query} onChange={(event) => props.onQuery(event.target.value)} placeholder={t("app.message_051")} /></label>
         <div className="filter-pills">
@@ -1266,16 +1308,28 @@ function AppsStage(props: {
           <div className="table-footer">{t("app.message_060")} {props.programs.length}  {t("app.message_061")}{props.batchSelectedIds.size > 0 ? t("app.message_062", { value0: props.batchSelectedIds.size }) : ""}</div>
         </div>
         {props.selected && <aside className="program-detail card-surface">
-          <div className="detail-app"><AppIcon program={props.selected} large /><h2 className={props.selected.source?.is_broken_installation ? "program-name-broken" : undefined}>{props.selected.source?.is_broken_installation && <TriangleAlert className="program-name-warning-icon" size={15} aria-label={t("app.installation_status.broken")} />}{props.selected.name}</h2><p>{props.selected.publisher}</p><span>{props.selected.size}</span></div>
-          <dl><div><dt>{t("app.message_063")}</dt><dd>{props.selected.version}</dd></div><div><dt>{t("app.message_056")}</dt><dd>{props.selected.installed}</dd></div></dl>
-          <p className="install-path">{props.selected.location}</p>
+          <div className="detail-app"><AppIcon program={props.selected} large /><h2 className={props.selected.source?.is_broken_installation ? "program-name-broken" : undefined}>{props.selected.source?.is_broken_installation && <TriangleAlert className="program-name-warning-icon" size={15} aria-label={t("app.installation_status.broken")} />}{props.selected.name}</h2><p>{props.selected.publisher}</p></div>
+          <div className="detail-stats">
+            <div className="detail-stat"><span>{t("apps.inspector.size")}</span><strong>{props.selected.size}</strong></div>
+            <div className="detail-stat"><span>{t("apps.inspector.source")}</span><strong>{selectedSourceLabel}</strong></div>
+          </div>
+          <dl><div><dt>{t("app.message_063")}</dt><dd>{props.selected.version}</dd></div><div><dt>{t("app.message_056")}</dt><dd>{props.selected.installed}</dd></div><div><dt>{t("app.last_used")}</dt><dd>{props.selected.lastUsed}</dd></div></dl>
+          <div className="detail-path"><span>{t("app.message_304")}</span><code>{props.selected.location}</code></div>
           <div className="detail-actions">
             <button onClick={props.onDetails}><Info size={14} />{t("app.message_068")}</button>
             <button data-testid="program-deep-analysis" disabled={!props.canDeepAnalyze} onClick={props.onScan}><Search size={14} />{t("app.deep_analysis.action")}</button>
           </div>
-          <button data-testid="program-uninstall" className="primary-button uninstall-button" onClick={props.onUninstall}><Trash2 size={16} />{t("app.message_071")}</button>
+          <button data-testid="program-uninstall" className="primary-button uninstall-button" onClick={props.onUninstall}><Trash2 size={16} />{t("apps.uninstall.safe")}</button>
+          <p className="detail-footnote">{t("apps.inspector.note")}</p>
         </aside>}
       </div>
+      {props.batchSelectedIds.size > 0 && (
+        <div className="apps-batch-bar">
+          <strong>{t("apps.batch.selected", { value0: props.batchSelectedIds.size })}</strong>
+          <button type="button" className="batch-run" onClick={props.onOpenBatch}>{t("apps.batch.preview")}</button>
+          <button type="button" className="batch-dismiss" onClick={props.onClearBatch}>{t("apps.batch.clear")}</button>
+        </div>
+      )}
     </div>
   );
 }
@@ -1294,8 +1348,10 @@ const workflowStepLabels = {
   complete: "uninstall.workflow.stage.complete",
 } as const;
 
-function UninstallWorkflowFrame({ stage, program, children }: { stage: Exclude<UninstallWorkflowStage, "apps">; program: UiProgram; children: React.ReactNode }) {
+function UninstallWorkflowFrame({ stage, program, hasResidues, children }: { stage: Exclude<UninstallWorkflowStage, "apps">; program: UiProgram; hasResidues: boolean; children: React.ReactNode }) {
   const currentIndex = uninstallWorkflowSteps.indexOf(stage);
+  // 0 残留时流程不会进入复核：阶段条必须显式标注「已跳过」，不能把没发生的步骤画成绿色已完成。
+  const reviewSkipped = !hasResidues && (stage === "review" || stage === "complete");
   return (
     <div className="page uninstall-workflow" data-testid="uninstall-workflow" data-workflow-stage={stage}>
       <header className="workflow-header">
@@ -1306,8 +1362,9 @@ function UninstallWorkflowFrame({ stage, program, children }: { stage: Exclude<U
         </div>
         <ol className="workflow-steps" aria-label={t("uninstall.workflow.progress_label")}>
           {uninstallWorkflowSteps.map((step, index) => {
-            const state = index < currentIndex ? "done" : index === currentIndex ? "current" : "pending";
-            return <li key={step} className={state} aria-current={state === "current" ? "step" : undefined}><span>{state === "done" ? <Check size={12} /> : index + 1}</span><strong>{t(workflowStepLabels[step])}</strong></li>;
+            const skipped = step === "review" && reviewSkipped;
+            const state = skipped ? "skipped" : index < currentIndex ? "done" : index === currentIndex ? "current" : "pending";
+            return <li key={step} className={state} aria-current={state === "current" ? "step" : undefined}><span>{state === "done" ? <Check size={12} /> : skipped ? "–" : index + 1}</span><strong>{skipped ? t("uninstall.workflow.stage.review_skipped") : t(workflowStepLabels[step])}</strong></li>;
           })}
         </ol>
       </header>
@@ -1321,14 +1378,29 @@ function ConfirmStage(props: {
 }) {
   return (
     <div className="page focused-page" data-testid="workflow-confirm">
-      <SectionHeader title={t("app.message_072")} subtitle={t("app.message_073")} />
+      <SectionHeader icon={ShieldCheck} title={t("app.message_072")} subtitle={t("app.message_073")} />
       <div className="confirm-card card-surface">
-        <div className="confirm-program"><AppIcon program={props.program} large /><div><h2>{props.program.name}</h2><p>{props.program.publisher}<span>·</span>{props.program.size}</p></div></div>
-        <div className="warning-banner"><TriangleAlert size={21} /><div><strong>{t("app.message_074")}</strong><p>{t("app.message_075")}</p></div></div>
-        <div className="risk-box"><h3>{t("app.message_076")}</h3><div><span>{t("app.message_077")}</span><b className="risk-medium">{t("app.message_078")}</b></div><div><span>{t("app.message_079")}</span><b className="risk-medium">{t("app.message_078")}</b></div><div><span>{t("app.message_081")}</span><b className="risk-low">{t("app.message_082")}</b></div><div><span>{t("app.message_083")}</span><b>{t("app.message_067")}</b></div></div>
-        <div className="workflow-guarantees">
-          <div><ShieldCheck size={16} /><span><strong>{t("uninstall.workflow.snapshot")}</strong><small>{t("uninstall.workflow.snapshot_detail")}</small></span><b>{t("uninstall.workflow.automatic")}</b></div>
-          <div><Search size={16} /><span><strong>{t("app.message_087")}</strong><small>{t("uninstall.workflow.scan_detail")}</small></span><b>{t("uninstall.workflow.automatic")}</b></div>
+        {/* 原型阶段 1：左栏交代对象与风险，右栏给出影响评估与自动保障，避免 470px 窄卡片。 */}
+        <div className="confirm-columns">
+          <div className="confirm-column">
+            <div className="confirm-program"><AppIcon program={props.program} large /><div><h2>{props.program.name}</h2><p>{props.program.publisher}<span>·</span>{props.program.size}</p></div></div>
+            <div className="warning-banner"><TriangleAlert size={21} /><div><strong>{t("app.message_074")}</strong><p>{t("app.message_075")}</p></div></div>
+            <div className="workflow-guarantees">
+              <div><ShieldCheck size={16} /><span><strong>{t("uninstall.workflow.snapshot")}</strong><small>{t("uninstall.workflow.snapshot_detail")}</small></span><b>{t("uninstall.workflow.automatic")}</b></div>
+              <div><Search size={16} /><span><strong>{t("app.message_087")}</strong><small>{t("uninstall.workflow.scan_detail")}</small></span><b>{t("uninstall.workflow.automatic")}</b></div>
+            </div>
+          </div>
+          <div className="confirm-column">
+            <div className="risk-list">
+              <h3>{t("app.message_076")}</h3>
+              {/* 风险等级用「色点 + 文字」双编码，不能只靠颜色区分。 */}
+              <div className="risk-row"><span>{t("app.message_077")}</span><span className="risk-chip medium">{t("app.message_078")}</span></div>
+              <div className="risk-row"><span>{t("app.message_079")}</span><span className="risk-chip medium">{t("app.message_078")}</span></div>
+              <div className="risk-row"><span>{t("app.message_081")}</span><span className="risk-chip low">{t("app.message_082")}</span></div>
+              <div className="risk-row"><span>{t("app.message_083")}</span><span className="risk-chip none">{t("app.message_067")}</span></div>
+            </div>
+            <p className="confirm-autonote">{t("uninstall.confirm.auto_note")}</p>
+          </div>
         </div>
         <div className="dialog-actions"><button className="secondary-button" onClick={props.onCancel}>{t("app.message_089")}</button><button data-testid="workflow-start" className="primary-button" onClick={props.onStart}><Play size={15} fill="currentColor" />{t("app.message_090")}</button></div>
       </div>
@@ -1363,6 +1435,69 @@ function BrokenUninstallDialog({ program, onCancel, onAnalyze }: {
   );
 }
 
+// 扫描阶段的公共展示件：卸载向导与深度分析共用，避免两套雷达、区域行和日志实现各自漂移。
+type ScanDomainKey = "files" | "user_data" | "registry" | "system";
+
+function scanDomainMeta(program: UiProgram) {
+  return [
+    { category: "files" as ScanDomainKey, icon: Folder, title: t("app.message_115"), path: program.location || t("app.message_116"), hint: t("app.message_117") },
+    { category: "user_data" as ScanDomainKey, icon: Box, title: t("app.message_023"), path: "%APPDATA% · %LOCALAPPDATA%", hint: t("app.message_119") },
+    { category: "registry" as ScanDomainKey, icon: Database, title: t("app.message_024"), path: "HKCU · HKLM\\Software", hint: t("app.message_121") },
+    { category: "system" as ScanDomainKey, icon: ShieldCheck, title: t("app.message_025"), path: t("app.message_123"), hint: t("app.message_124") },
+  ];
+}
+
+function ScanRadarCard({ isComplete, active, count, caption, areaText, sizeText }: {
+  isComplete: boolean; active: boolean; count: React.ReactNode; caption: string; areaText: string; sizeText: string;
+}) {
+  return (
+    <div className="scan-radar">
+      <div className={`radar ${isComplete ? "done" : ""} ${active ? "" : "waiting"}`}>
+        <div className="radar-sweep" />
+        <span className="radar-dot one" />
+        <span className="radar-dot two" />
+        <span className="radar-dot three" />
+        <div className="radar-center"><strong>{count}</strong><span>{caption}</span></div>
+      </div>
+      <div className="scan-mini-stats">
+        <div><span>{t("app.message_140")}</span><strong>{areaText}</strong></div>
+        <div><span>{t("app.message_143")}</span><strong>{sizeText}</strong></div>
+      </div>
+    </div>
+  );
+}
+
+function ScanDomainRow({ icon: Icon, title, path, hint, state, statusText, badgeText }: {
+  icon: typeof Package; title: string; path: string; hint: string;
+  state: "waiting" | "active" | "done"; statusText: string; badgeText: string;
+}) {
+  return (
+    <div className={`scan-location ${state}`}>
+      <Icon size={20} />
+      <div><strong>{title}</strong><span>{path}</span><small>{hint}</small></div>
+      <em>{statusText}</em>
+      <b>{badgeText}</b>
+    </div>
+  );
+}
+
+function ScanLogPanel({ logs, isComplete, doneText, runningText }: {
+  logs: string[]; isComplete: boolean; doneText: string; runningText: string;
+}) {
+  return (
+    <div className="scan-live-log card-surface">
+      <div className="panel-title">
+        <span>{isComplete ? <Check size={13} /> : <Loader2 size={13} className="spinning" />}{t("app.message_148")}</span>
+        <strong>{isComplete ? doneText : runningText}</strong>
+        <em>{t("uninstall.scan.log_count", { value0: logs.length })}</em>
+      </div>
+      <div className="scan-log-body">
+        {logs.length > 0 ? logs.map((log, index) => <p key={`${log}-${index}`}>{log}</p>) : <p>{t("app.message_151")}</p>}
+      </div>
+    </div>
+  );
+}
+
 function ScanStage({
   program,
   traces,
@@ -1389,12 +1524,7 @@ function ScanStage({
   onContinue: () => void;
 }) {
   const summaries = summarizeTraces(traces);
-  const locationMeta = [
-    { category: "files" as const, icon: Folder, title: t("app.message_115"), path: program.location || t("app.message_116"), hint: t("app.message_117") },
-    { category: "user_data" as const, icon: Box, title: t("app.message_023"), path: "%APPDATA% · %LOCALAPPDATA%", hint: t("app.message_119") },
-    { category: "registry" as const, icon: Database, title: t("app.message_024"), path: "HKCU · HKLM\\Software", hint: t("app.message_121") },
-    { category: "system" as const, icon: ShieldCheck, title: t("app.message_025"), path: t("app.message_123"), hint: t("app.message_124") },
-  ];
+  const domains = scanDomainMeta(program);
   const isComplete = status === "complete";
   const scanActive = status === "scanning";
   const uninstallerComplete = scanActive || isComplete;
@@ -1417,10 +1547,23 @@ function ScanStage({
   const subtitle = status === "uninstalling" || status === "verifying"
     ? processHint
     : t("app.message_127", { value0: program.name, value1: isComplete ? t("app.message_325") : t("app.message_326") });
-  const latestLogs = logs.slice(-4);
+  const totalBytes = traces.reduce((sum, trace) => sum + (trace.size ?? 0), 0);
+  const areaText = isComplete
+    ? coverage.length > 0 ? `${activeCoverageCount(coverage)} / ${coverage.length}` : "4 / 4"
+    : scanActive
+      ? t("app.message_136")
+      : coverage.length > 0 ? `0 / ${coverage.length}` : "0 / 4";
+  const sizeText = isComplete ? formatBytes(totalBytes) : scanActive ? t("app.message_144") : "—";
+  const radarCount = isComplete ? traces.length : scanActive ? "…" : <Package size={28} />;
+  const radarCaption = isComplete ? t("app.message_128") : scanActive ? t("app.message_129") : t("uninstall.scan.preparing");
+  const footerNote = !isComplete
+    ? processHint
+    : traces.length > 0
+      ? t("uninstall.scan.found_note", { value0: traces.length, value1: formatBytes(totalBytes) })
+      : t("uninstall.scan.zero_note");
   return (
     <div className={`page scan-page ${isComplete ? "scan-complete" : "scan-running"}`} data-testid="workflow-scan" data-scan-status={status}>
-      <SectionHeader title={title} subtitle={subtitle} />
+      <SectionHeader icon={ShieldCheck} title={title} subtitle={subtitle} />
       <div className={`scan-progress-bar phase-${status}${isComplete ? " complete" : ""}`} role="progressbar" aria-label={t("uninstall.scan.progress_label")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressValue}><span /></div>
       {coverage.length > 0 && (
         <section className="trace-coverage card-surface" data-testid="deep-analysis-coverage" aria-label={t("traces.coverage.title")}>
@@ -1436,25 +1579,41 @@ function ScanStage({
       )}
       {error && <div className="uninstall-error" role="alert"><TriangleAlert size={16} /><div><strong>{t("app.message_101")}</strong><span>{error}</span></div></div>}
       <div className="scan-scroll-content">
-      <div className="scan-main">
-        <div className={`radar ${isComplete ? "done" : ""} ${scanActive ? "" : "waiting"}`}><div className="radar-sweep" /><span className="radar-dot one" /><span className="radar-dot two" /><span className="radar-dot three" /><div className="radar-center"><strong>{isComplete ? traces.length : scanActive ? "…" : <Package size={28} />}</strong><span>{isComplete ? t("app.message_128") : scanActive ? t("app.message_129") : t("uninstall.scan.preparing")}</span></div></div>
-        <div className="scan-locations"><h3>{t("uninstall.scan.workflow_title")} <span>{isComplete ? t("app.message_131") : scanActive ? t("app.message_132") : t("uninstall.scan.in_progress")}</span></h3>
-          <div data-testid="workflow-uninstaller-row" data-state={error ? "failed" : uninstallerComplete ? "done" : "active"} className={`uninstaller-row ${error ? "failed" : uninstallerComplete ? "done" : "active"}`}>
-            <Package size={20} />
-            <div><strong>{uninstallerLabel}</strong><span>{program.name}</span><small>{skipUninstaller ? t("uninstall.scan.deep_analysis_hint") : t("uninstall.scan.uninstaller_hint")}</small></div>
-            <em>{error ? t("app.message_108") : uninstallerComplete ? (skipUninstaller ? t("uninstall.scan.uninstaller_skipped") : t("app.message_133")) : t("uninstall.scan.running")}</em>
-            <b>{error ? "!" : uninstallerComplete ? <Check size={14} /> : <Loader2 size={14} className="spinning" />}</b>
+        <div className="scan-main">
+          <ScanRadarCard isComplete={isComplete} active={scanActive} count={radarCount} caption={radarCaption} areaText={areaText} sizeText={sizeText} />
+          <div className="scan-locations">
+            <h3>{t("uninstall.scan.workflow_title")} <span>{isComplete ? t("app.message_131") : scanActive ? t("app.message_132") : t("uninstall.scan.in_progress")}</span></h3>
+            <div data-testid="workflow-uninstaller-row" data-state={error ? "failed" : uninstallerComplete ? "done" : "active"} className={`uninstaller-row ${error ? "failed" : uninstallerComplete ? "done" : "active"}`}>
+              <Package size={20} />
+              <div><strong>{uninstallerLabel}</strong><span>{program.name}</span><small>{skipUninstaller ? t("uninstall.scan.deep_analysis_hint") : t("uninstall.scan.uninstaller_hint")}</small></div>
+              <em>{error ? t("app.message_108") : uninstallerComplete ? (skipUninstaller ? t("uninstall.scan.uninstaller_skipped") : t("app.message_133")) : t("uninstall.scan.running")}</em>
+              <b>{error ? "!" : uninstallerComplete ? <Check size={14} /> : <Loader2 size={14} className="spinning" />}</b>
+            </div>
+            {domains.map(({ category, icon, title: domainTitle, path, hint }) => {
+              const summary = summaries.find((item) => item.category === category);
+              const state = isComplete ? "done" : scanActive ? "active" : "waiting";
+              return (
+                <ScanDomainRow
+                  key={category}
+                  icon={icon}
+                  title={domainTitle}
+                  path={path}
+                  hint={hint}
+                  state={state}
+                  statusText={isComplete ? t("app.message_133") : scanActive ? t("app.message_134") : t("uninstall.scan.waiting")}
+                  badgeText={isComplete ? t("app.message_135", { value0: summary?.count ?? 0 }) : scanActive ? t("app.message_136") : "—"}
+                />
+              );
+            })}
           </div>
-          {locationMeta.map(({ category, icon: Icon, title: locationTitle, path, hint }) => {
-          const summary = summaries.find((item) => item.category === category);
-          const locationState = isComplete ? "done" : scanActive ? "active" : "waiting";
-          return <div className={`scan-location ${locationState}`} key={category}><Icon size={20} /><div><strong>{locationTitle}</strong><span>{path}</span><small>{hint}</small></div><em>{isComplete ? t("app.message_133") : scanActive ? t("app.message_134") : t("uninstall.scan.waiting")}</em><b>{isComplete ? t("app.message_135", { value0: summary?.count ?? 0 }) : scanActive ? t("app.message_136") : "—"}</b></div>;
-        })}</div>
+        </div>
+        <ScanLogPanel logs={logs} isComplete={isComplete} doneText={t("app.message_149")} runningText={t("app.message_150")} />
       </div>
-      <div className="scan-stats card-surface"><h3>{t("app.message_137")} <span>{isComplete ? t("app.message_138") : t("app.message_139")}</span></h3><div><span>{t("app.message_140")}<strong>{isComplete ? (coverage.length > 0 ? `${activeCoverageCount(coverage)} / ${coverage.length}` : "4 / 4") : scanActive ? t("app.message_136") : coverage.length > 0 ? `0 / ${coverage.length}` : "0 / 4"}</strong></span><span>{t("app.message_128")}<strong className="blue">{isComplete ? traces.length : scanActive ? t("app.message_129") : "—"}</strong></span><span>{t("app.message_143")}<strong className="blue">{isComplete ? formatBytes(traces.reduce((sum, trace) => sum + (trace.size ?? 0), 0)) : scanActive ? t("app.message_144") : "—"}</strong></span><span>{t("app.message_145")}<strong>{isComplete ? t("app.message_146") : scanActive ? t("app.message_147") : t("uninstall.scan.waiting")}</strong></span></div></div>
-      <div className="scan-live-log card-surface"><div className="panel-title"><span>{isComplete ? <Check size={13} /> : <Loader2 size={13} className="spinning" />}{t("app.message_148")}</span><strong>{isComplete ? t("app.message_149") : t("app.message_150")}</strong></div><div>{latestLogs.length > 0 ? latestLogs.map((log, index) => <p key={`${log}-${index}`}>{log}</p>) : <p>{t("app.message_151")}</p>}</div></div>
+      <div className="page-footnote">
+        <Info size={15} />
+        <span>{footerNote}</span>
+        {error ? <button onClick={onExit}>{t("uninstall.action.back_to_apps")}</button> : !isComplete ? <button className="scan-cancel-button" disabled={cancelling} onClick={onCancel}>{cancelling ? <Loader2 size={13} className="spinning" /> : <X size={13} />}{cancelling ? t("uninstall.action.cancelling") : t("uninstall.action.cancel_workflow")}</button> : <button data-testid="workflow-scan-next" className="workflow-next-button" onClick={onContinue}>{traces.length > 0 ? t("uninstall.action.review_residues") : t("uninstall.action.view_result")} <ChevronDown size={13} /></button>}
       </div>
-      <div className="page-footnote"><Info size={15} /><span>{isComplete ? t("uninstall.scan.results_hold") : processHint}</span>{error ? <button onClick={onExit}>{t("uninstall.action.back_to_apps")}</button> : !isComplete ? <button className="scan-cancel-button" disabled={cancelling} onClick={onCancel}>{cancelling ? <Loader2 size={13} className="spinning" /> : <X size={13} />}{cancelling ? t("uninstall.action.cancelling") : t("uninstall.action.cancel_workflow")}</button> : <button data-testid="workflow-scan-next" className="workflow-next-button" onClick={onContinue}>{traces.length > 0 ? t("uninstall.action.review_residues") : t("uninstall.action.view_result")} <ChevronDown size={13} /></button>}</div>
     </div>
   );
 }
@@ -1717,36 +1876,167 @@ function ForceUninstallModal({
   </div>;
 }
 
-function ReviewStage(props: {
-  traces: Trace[]; selectedIds: Set<string>; onToggle: (id: string) => void; onToggleAll: () => void; onCancel: () => void; onClean: () => void;
-  allowCancel: boolean; cleanupPending: boolean; error: string | null; onSkip: () => void; onRescan: () => void; confirmOpen: boolean; onConfirmClose: () => void; onConfirm: () => void;
+// 复核阶段的域筛选与行渲染：卸载向导与深度分析共用，避免两套筛选/行结构漂移。
+type ReviewDomain = "all" | "files" | "user_data" | "registry" | "system";
+
+function reviewDomainLabel(domain: Exclude<ReviewDomain, "all">): string {
+  return domain === "files"
+    ? t("app.message_115")
+    : domain === "user_data"
+      ? t("app.message_023")
+      : domain === "registry"
+        ? t("app.message_024")
+        : t("app.message_025");
+}
+
+const reviewDomains: ReviewDomain[] = ["all", "files", "user_data", "registry", "system"];
+
+function ReviewFilterBar({
+  traces,
+  active,
+  disabled,
+  onChange,
+  onSelectRecommended,
+  onClear,
+}: {
+  traces: Trace[];
+  active: ReviewDomain;
+  disabled: boolean;
+  onChange: (domain: ReviewDomain) => void;
+  onSelectRecommended: () => void;
+  onClear: () => void;
 }) {
-  const systemTraces = props.traces.filter((trace) => trace.trace_type === "scheduled_task" || trace.trace_type === "service" || trace.trace_type === "driver");
-  const fileTraces = props.traces.filter((trace) => trace.trace_type !== "registry_key" && trace.trace_type !== "registry_value" && trace.trace_type !== "scheduled_task" && trace.trace_type !== "service" && trace.trace_type !== "driver");
-  const registryTraces = props.traces.filter((trace) => trace.trace_type === "registry_key" || trace.trace_type === "registry_value");
-  const selectedSize = props.traces.filter((trace) => props.selectedIds.has(trace.id)).reduce((sum, trace) => sum + (trace.size ?? 0), 0);
-  const selectableCount = props.traces.filter((trace) => !trace.is_critical).length;
-  const allSelected = selectableCount > 0 && props.selectedIds.size === selectableCount;
-  const uncertainSelectedCount = props.traces.filter((trace) => props.selectedIds.has(trace.id) && trace.confidence !== "high").length;
   return (
-    <div className={`page review-page${props.cleanupPending ? " is-cleaning" : ""}`} data-testid="workflow-review" aria-busy={props.cleanupPending}>
-      <SectionHeader title={t("app.message_227")} subtitle={t("app.message_228", { value0: props.traces.length, value1: formatBytes(props.traces.reduce((sum, trace) => sum + (trace.size ?? 0), 0)), value2: props.selectedIds.size })} action={<div className="review-header-actions"><button className="link-button" disabled={props.cleanupPending} onClick={props.onToggleAll}><Check size={14} />{allSelected ? t("uninstall.action.clear_all") : t("uninstall.action.select_all")}</button>{props.allowCancel && <button className="link-button" disabled={props.cleanupPending} onClick={props.onRescan}><RotateCcw size={14} />{t("app.message_229")}</button>}</div>} />
-      {props.cleanupPending && <div className="review-cleaning-banner" data-testid="workflow-review-cleaning"><Loader2 size={17} className="spinning" /><div><strong>{t("uninstall.review.cleaning")}</strong><span>{t("uninstall.review.cleaning_hint")}</span></div></div>}
-      {props.error && <div className="uninstall-error" role="alert"><TriangleAlert size={16} /><div><strong>{t("app.message_101")}</strong><span>{props.error}</span></div></div>}
-      <div className="review-tabs"><button className="active">{t("app.message_230")}{props.traces.length})</button><button>{t("app.message_231")}{fileTraces.length})</button><button>{t("app.message_232")}{registryTraces.length})</button><button>{t("app.message_233")}{systemTraces.length})</button></div>
-      <div className="trace-table card-surface">
-        <TraceGroup title={t("app.message_234", { value0: fileTraces.length })} traces={fileTraces} selectedIds={props.selectedIds} onToggle={props.onToggle} />
-        <TraceGroup title={t("app.message_235", { value0: registryTraces.length })} traces={registryTraces} selectedIds={props.selectedIds} onToggle={props.onToggle} />
-        <TraceGroup title={t("app.message_236", { value0: systemTraces.length })} traces={systemTraces} selectedIds={props.selectedIds} onToggle={props.onToggle} />
+    <div className="review-filter-bar">
+      <div className="review-tabs" role="tablist">
+        {reviewDomains.map((domain) => {
+          const count = domain === "all"
+            ? traces.length
+            : traces.filter((trace) => traceCategory(trace) === domain).length;
+          return (
+            <button
+              key={domain}
+              type="button"
+              role="tab"
+              aria-selected={active === domain}
+              className={active === domain ? "active" : ""}
+              disabled={disabled}
+              onClick={() => onChange(domain)}
+            >
+              {domain === "all" ? t("uninstall.review.domain.all") : reviewDomainLabel(domain)}
+              <span>{count}</span>
+            </button>
+          );
+        })}
       </div>
-      <div className="review-footer"><span>{t("app.message_237")}<strong>{formatBytes(selectedSize)}</strong></span><div><button data-testid="workflow-skip-cleanup" className="secondary-button" disabled={props.cleanupPending} onClick={props.onSkip}>{t("app.message_238")}</button>{props.allowCancel && <button className="secondary-button" disabled={props.cleanupPending} onClick={props.onCancel}>{t("app.message_239")}</button>}<button data-testid="workflow-clean" className="primary-button" disabled={props.cleanupPending || props.selectedIds.size === 0} onClick={props.onClean}>{props.cleanupPending ? <Loader2 size={16} className="spinning" /> : <Trash2 size={16} />}{props.cleanupPending ? t("uninstall.review.cleaning_short") : t("app.message_240")}</button></div></div>
-      {props.confirmOpen && <div className="modal-backdrop"><div className="safety-modal"><span className="modal-icon"><TriangleAlert size={24} /></span><h2>{t("app.message_241")}</h2><p>{t("uninstall.cleanup.confirm", { value0: props.selectedIds.size, value1: uncertainSelectedCount })}</p><div><button className="secondary-button" onClick={props.onConfirmClose}>{t("app.message_089")}</button><button data-testid="workflow-confirm-clean" className="danger-button" onClick={props.onConfirm}>{t("app.message_245")}</button></div></div></div>}
+      <div className="review-bulk-actions">
+        <button type="button" className="link-button" disabled={disabled} onClick={onSelectRecommended}>
+          <Check size={14} />{t("uninstall.review.select_recommended")}
+        </button>
+        <span className="review-bulk-divider" />
+        <button type="button" className="link-button muted" disabled={disabled} onClick={onClear}>
+          {t("uninstall.review.clear")}
+        </button>
+      </div>
     </div>
   );
 }
 
-function TraceGroup({ title, traces, selectedIds, onToggle }: { title: string; traces: Trace[]; selectedIds: Set<string>; onToggle: (id: string) => void }) {
-  return <section className="trace-group"><h3>{title}</h3><div className="trace-head"><span /><span>{t("app.message_246")}</span><span>{t("app.message_055")}</span><span>{t("app.message_248")}</span></div>{traces.map((trace) => <label className={`trace-row${trace.is_critical ? " protected" : ""}`} key={trace.id}><input type="checkbox" checked={selectedIds.has(trace.id)} disabled={trace.is_critical} onChange={() => onToggle(trace.id)} /><span className="fake-check"><Check size={12} /></span><TraceIcon type={trace.trace_type} /><span className="trace-name"><strong>{trace.description ?? t("app.message_249")}</strong><small>{trace.path}</small></span><span>{formatBytes(trace.size)}</span>{trace.is_critical ? <span className="confidence low" title={traceConfidenceReason(trace)}>{t("traces.confidence.protected_score", { value0: traceConfidenceScore(trace) })}</span> : <ConfidenceBadge trace={trace} />}</label>)}</section>;
+function TraceReviewRow({ trace, selected, onToggle }: { trace: Trace; selected: boolean; onToggle: (id: string) => void }) {
+  const domain = traceCategory(trace);
+  return (
+    <label className={`trace-row${trace.is_critical ? " protected" : ""}${selected ? " selected" : ""}`}>
+      <input type="checkbox" checked={selected} disabled={trace.is_critical} onChange={() => onToggle(trace.id)} />
+      <span className="fake-check"><Check size={12} /></span>
+      <TraceIcon type={trace.trace_type} />
+      <span className={`trace-domain ${domain}`}>{reviewDomainLabel(domain)}</span>
+      <span className="trace-name">
+        <strong>{trace.description ?? t("app.message_249")}</strong>
+        <small>{trace.path}</small>
+      </span>
+      <span className="trace-size">{formatBytes(trace.size)}</span>
+      {trace.is_critical
+        ? <span className="confidence low" title={traceConfidenceReason(trace)}>{t("traces.confidence.protected_score", { value0: traceConfidenceScore(trace) })}</span>
+        : <ConfidenceBadge trace={trace} />}
+    </label>
+  );
+}
+
+function TraceReviewTable({ traces, selectedIds, onToggle }: { traces: Trace[]; selectedIds: Set<string>; onToggle: (id: string) => void }) {
+  return (
+    <div className="trace-table card-surface">
+      {traces.length === 0
+        ? <p className="trace-empty">{t("uninstall.review.empty_filter")}</p>
+        : traces.map((trace) => (
+          <TraceReviewRow key={trace.id} trace={trace} selected={selectedIds.has(trace.id)} onToggle={onToggle} />
+        ))}
+    </div>
+  );
+}
+
+function ReviewStage(props: {
+  traces: Trace[]; selectedIds: Set<string>; onToggle: (id: string) => void; onCancel: () => void; onClean: () => void;
+  allowCancel: boolean; cleanupPending: boolean; error: string | null; onSkip: () => void; onRescan: () => void; confirmOpen: boolean; onConfirmClose: () => void; onConfirm: () => void;
+  onSelectRecommended: () => void; onClearSelection: () => void;
+}) {
+  const [domain, setDomain] = useState<ReviewDomain>("all");
+  const visibleTraces = domain === "all"
+    ? props.traces
+    : props.traces.filter((trace) => traceCategory(trace) === domain);
+  const totalSize = props.traces.reduce((sum, trace) => sum + (trace.size ?? 0), 0);
+  const selectedSize = props.traces
+    .filter((trace) => props.selectedIds.has(trace.id))
+    .reduce((sum, trace) => sum + (trace.size ?? 0), 0);
+  const uncertainSelectedCount = props.traces.filter((trace) => props.selectedIds.has(trace.id) && trace.confidence !== "high").length;
+  const hasSelection = props.selectedIds.size > 0;
+  return (
+    <div className={`page review-page${props.cleanupPending ? " is-cleaning" : ""}`} data-testid="workflow-review" aria-busy={props.cleanupPending}>
+      <SectionHeader
+        icon={ShieldCheck}
+        title={t("app.message_227")}
+        subtitle={t("app.message_228", { value0: props.traces.length, value1: formatBytes(totalSize), value2: props.selectedIds.size })}
+        action={props.allowCancel ? (
+          <div className="review-header-actions">
+            <button className="link-button" disabled={props.cleanupPending} onClick={props.onRescan}>
+              <RotateCcw size={14} />{t("app.message_229")}
+            </button>
+          </div>
+        ) : undefined}
+      />
+      {/* 顶部一次性说明默认勾选策略；0 残留时明确标注复核已跳过，不再伪装成绿色完成态。 */}
+      <div className="review-banner">
+        <TriangleAlert size={16} />
+        <span>{props.traces.length > 0 ? t("uninstall.review.banner", { value0: props.traces.length }) : t("uninstall.review.skipped_note")}</span>
+      </div>
+      {props.cleanupPending && <div className="review-cleaning-banner" data-testid="workflow-review-cleaning"><Loader2 size={17} className="spinning" /><div><strong>{t("uninstall.review.cleaning")}</strong><span>{t("uninstall.review.cleaning_hint")}</span></div></div>}
+      {props.error && <div className="uninstall-error" role="alert"><TriangleAlert size={16} /><div><strong>{t("app.message_101")}</strong><span>{props.error}</span></div></div>}
+      <ReviewFilterBar
+        traces={props.traces}
+        active={domain}
+        disabled={props.cleanupPending}
+        onChange={setDomain}
+        onSelectRecommended={props.onSelectRecommended}
+        onClear={props.onClearSelection}
+      />
+      <TraceReviewTable traces={visibleTraces} selectedIds={props.selectedIds} onToggle={props.onToggle} />
+      <div className="review-footer">
+        <span>{t("uninstall.review.footer", { value0: props.selectedIds.size, value1: props.traces.length, value2: formatBytes(selectedSize) })}</span>
+        <div>
+          <button data-testid="workflow-skip-cleanup" className="secondary-button" disabled={props.cleanupPending} onClick={props.onSkip}>{t("app.message_238")}</button>
+          {props.allowCancel && <button className="secondary-button" disabled={props.cleanupPending} onClick={props.onCancel}>{t("app.message_239")}</button>}
+          <button data-testid="workflow-clean" className={hasSelection ? "primary-button" : "secondary-button"} disabled={props.cleanupPending || !hasSelection} onClick={props.onClean}>
+            {props.cleanupPending ? <Loader2 size={16} className="spinning" /> : <Trash2 size={16} />}
+            {props.cleanupPending
+              ? t("uninstall.review.cleaning_short")
+              : hasSelection
+                ? t("uninstall.review.clean_button", { value0: props.selectedIds.size })
+                : t("app.message_240")}
+          </button>
+        </div>
+      </div>
+      {props.confirmOpen && <div className="modal-backdrop"><div className="safety-modal"><span className="modal-icon"><TriangleAlert size={24} /></span><h2>{t("app.message_241")}</h2><p>{t("uninstall.cleanup.confirm", { value0: props.selectedIds.size, value1: uncertainSelectedCount })}</p><div><button className="secondary-button" onClick={props.onConfirmClose}>{t("app.message_089")}</button><button data-testid="workflow-confirm-clean" className="danger-button" onClick={props.onConfirm}>{t("app.message_245")}</button></div></div></div>}
+    </div>
+  );
 }
 
 function TraceIcon({ type }: { type: Trace["trace_type"] }) {
@@ -1780,13 +2070,41 @@ function CompleteStage({ program, results, traces: visibleTraces, job, logs, onD
   const summaries = summarizeTraces(traces);
   const eventLogs = logs.length > 0 ? logs : job?.events.map((event) => formatUninstallEventLog(event)) ?? [];
   const reportLogs = eventLogs.length > 0 ? eventLogs : [t("app.message_254")];
+  const skippedReview = found === 0;
   return (
     <div className="page complete-page" data-testid="workflow-complete">
-      <SectionHeader title={t("app.message_096")} subtitle={t("app.message_256")} />
-      <div className="success-heading"><span><Check size={36} /></span><div><h2>{program.name}  {t("app.message_257")}</h2><p>{t("app.message_258")}</p></div></div>
-      <div className="summary-grid card-surface"><div><span>{t("app.message_259")}</span><strong className="blue">{found}  {t("app.message_167")}</strong></div><div><span>{t("app.message_261")}</span><strong className="green">{removed}  {t("app.message_167")}</strong></div><div><span>{t("app.message_263")}</span><strong className="orange">{skipped}  {t("app.message_167")}</strong></div><div><span>{t("app.message_211")}</span><strong className="green">{formatBytes(freed)}</strong></div></div>
-      <div className="report-panel card-surface"><div className="panel-title"><span><FileText size={14} />{t("app.message_266")}</span><button onClick={() => setReportOpen(true)}>{t("app.message_267")}</button></div><div className="report-category-grid">{summaries.filter((summary) => summary.count > 0).map((summary) => <div key={summary.category}><span>{summary.category === "files" ? t("app.message_022") : summary.category === "user_data" ? t("app.message_023") : summary.category === "registry" ? t("app.message_024") : t("app.message_025")}</span><strong>{summary.count}  {t("app.message_167")}</strong><small>{formatBytes(summary.bytes)}</small></div>)}{summaries.every((summary) => summary.count === 0) && <div className="report-empty">{t("app.message_273")}</div>}</div><div className="log-content report-log">{reportLogs.slice(-8).map((log, index) => <div key={`${log}-${index}`}>{log}</div>)}</div></div>
-      <div className="complete-actions"><button className="secondary-button" onClick={() => setReportOpen(true)}><FileText size={16} />{t("app.message_274")}</button><button data-testid="workflow-done" className="primary-button" onClick={onDone}><Check size={16} />{t("app.message_106")}</button></div>
+      <SectionHeader icon={Check} title={t("app.message_096")} subtitle={t("app.message_256")} />
+      <div className="success-heading">
+        <span><Check size={36} /></span>
+        <div>
+          <h2>{program.name}  {t("app.message_257")}</h2>
+          <p>{skippedReview ? t("uninstall.complete.skipped_note") : t("app.message_258")}</p>
+        </div>
+      </div>
+      <div className="summary-grid card-surface">
+        <div><span>{t("app.message_259")}</span><strong className="blue">{found}  {t("app.message_167")}</strong></div>
+        <div><span>{t("app.message_261")}</span><strong className="green">{removed}  {t("app.message_167")}</strong></div>
+        <div><span>{t("app.message_263")}</span><strong className="orange">{skipped}  {t("app.message_167")}</strong></div>
+        <div><span>{t("app.message_211")}</span><strong className="green">{formatBytes(freed)}</strong></div>
+      </div>
+      <div className="report-panel card-surface">
+        <div className="panel-title"><span><FileText size={14} />{t("app.message_266")}</span><button onClick={() => setReportOpen(true)}>{t("app.message_267")}</button></div>
+        <div className="report-category-grid">
+          {summaries.filter((summary) => summary.count > 0).map((summary) => (
+            <div key={summary.category}>
+              <span>{summary.category === "files" ? t("app.message_022") : summary.category === "user_data" ? t("app.message_023") : summary.category === "registry" ? t("app.message_024") : t("app.message_025")}</span>
+              <strong>{summary.count}  {t("app.message_167")}</strong>
+              <small>{formatBytes(summary.bytes)}</small>
+            </div>
+          ))}
+          {summaries.every((summary) => summary.count === 0) && <div className="report-empty">{t("app.message_273")}</div>}
+        </div>
+        <div className="log-content report-log">{reportLogs.slice(-8).map((log, index) => <div key={`${log}-${index}`}>{log}</div>)}</div>
+      </div>
+      <div className="complete-actions">
+        <button className="secondary-button" onClick={() => setReportOpen(true)}><FileText size={16} />{t("app.message_274")}</button>
+        <button data-testid="workflow-done" className="primary-button" onClick={onDone}><Check size={16} />{t("app.message_106")}</button>
+      </div>
       {reportOpen && <UninstallReportModal program={program} traces={traces} selectedIds={selectedIds} summaries={summaries} logs={reportLogs} onClose={() => setReportOpen(false)} />}
     </div>
   );
@@ -1856,19 +2174,19 @@ function AnalysisScanStage({
   onContinue: () => void;
 }) {
   const summaries = summarizeTraces(traces);
+  const domains = scanDomainMeta(program);
   const isComplete = status === "complete";
   const progressValue = isComplete ? 100 : status === "scanning" ? 65 : undefined;
-  const locationMeta = [
-    { category: "files" as const, icon: Folder, title: t("app.message_115"), path: program.location || t("app.message_116"), hint: t("app.message_117") },
-    { category: "user_data" as const, icon: Box, title: t("app.message_023"), path: "%APPDATA% · %LOCALAPPDATA%", hint: t("app.message_119") },
-    { category: "registry" as const, icon: Database, title: t("app.message_024"), path: "HKCU · HKLM\\Software", hint: t("app.message_121") },
-    { category: "system" as const, icon: ShieldCheck, title: t("app.message_025"), path: t("app.message_123"), hint: t("app.message_124") },
-  ];
-  const latestLogs = logs.slice(-4);
+  const totalBytes = traces.reduce((sum, trace) => sum + (trace.size ?? 0), 0);
+  const areaText = isComplete
+    ? `${activeCoverageCount(coverage) || 4} / ${Math.max(coverage.length, 4)}`
+    : t("app.message_136");
+  const sizeText = isComplete ? formatBytes(totalBytes) : t("app.message_144");
 
   return (
     <div className={`page scan-page ${isComplete ? "scan-complete" : "scan-running"}`} data-testid="analysis-scan" data-scan-status={status}>
       <SectionHeader
+        icon={Search}
         title={isComplete ? t("analysis.scan.complete_title") : t("analysis.scan.running_title", { value0: program.name })}
         subtitle={t("analysis.scan.subtitle")}
       />
@@ -1888,47 +2206,39 @@ function AnalysisScanStage({
       {error && <div className="uninstall-error" role="alert"><TriangleAlert size={16} /><div><strong>{t("analysis.scan.failed_title")}</strong><span>{error}</span></div></div>}
       <div className="scan-scroll-content">
         <div className="scan-main">
-          <div className={`radar ${isComplete ? "done" : ""} ${isComplete ? "" : "active"}`}>
-            <div className="radar-sweep" />
-            <span className="radar-dot one" />
-            <span className="radar-dot two" />
-            <span className="radar-dot three" />
-            <div className="radar-center">
-              <strong>{isComplete ? traces.length : "…"}</strong>
-              <span>{isComplete ? t("app.message_128") : t("app.message_129")}</span>
-            </div>
-          </div>
+          <ScanRadarCard
+            isComplete={isComplete}
+            active={!isComplete}
+            count={isComplete ? traces.length : "…"}
+            caption={isComplete ? t("app.message_128") : t("app.message_129")}
+            areaText={areaText}
+            sizeText={sizeText}
+          />
           <div className="scan-locations">
             <h3>{t("analysis.scan.progress_title")} <span>{isComplete ? t("analysis.scan.finished") : t("analysis.scan.inspecting")}</span></h3>
-            {locationMeta.map(({ category, icon: Icon, title, path, hint }) => {
+            {domains.map(({ category, icon, title, path, hint }) => {
               const summary = summaries.find((item) => item.category === category);
               return (
-                <div className={`scan-location ${isComplete ? "done" : "active"}`} key={category}>
-                  <Icon size={20} />
-                  <div><strong>{title}</strong><span>{path}</span><small>{hint}</small></div>
-                  <em>{isComplete ? t("app.message_133") : t("analysis.scan.inspecting")}</em>
-                  <b>{isComplete ? t("app.message_135", { value0: summary?.count ?? 0 }) : "…"}</b>
-                </div>
+                <ScanDomainRow
+                  key={category}
+                  icon={icon}
+                  title={title}
+                  path={path}
+                  hint={hint}
+                  state={isComplete ? "done" : "active"}
+                  statusText={isComplete ? t("app.message_133") : t("analysis.scan.inspecting")}
+                  badgeText={isComplete ? t("app.message_135", { value0: summary?.count ?? 0 }) : "…"}
+                />
               );
             })}
           </div>
         </div>
-        <div className="scan-stats card-surface">
-          <h3>{t("app.message_137")} <span>{isComplete ? t("analysis.scan.snapshot_ready") : t("analysis.scan.building_snapshot")}</span></h3>
-          <div>
-            <span>{t("app.message_140")}<strong>{isComplete ? `${activeCoverageCount(coverage) || 4} / ${Math.max(coverage.length, 4)}` : t("app.message_136")}</strong></span>
-            <span>{t("app.message_128")}<strong className="blue">{isComplete ? traces.length : t("app.message_129")}</strong></span>
-            <span>{t("app.message_143")}<strong className="blue">{isComplete ? formatBytes(traces.reduce((sum, trace) => sum + (trace.size ?? 0), 0)) : t("app.message_144")}</strong></span>
-            <span>{t("analysis.scan.policy_label")}<strong>{t("analysis.scan.policy_value")}</strong></span>
-          </div>
-        </div>
-        <div className="scan-live-log card-surface">
-          <div className="panel-title">
-            <span>{isComplete ? <Check size={13} /> : <Loader2 size={13} className="spinning" />}{t("app.message_148")}</span>
-            <strong>{isComplete ? t("analysis.scan.results_locked") : t("app.message_150")}</strong>
-          </div>
-          <div>{latestLogs.length > 0 ? latestLogs.map((log, index) => <p key={`${log}-${index}`}>{log}</p>) : <p>{t("app.message_151")}</p>}</div>
-        </div>
+        <ScanLogPanel
+          logs={logs}
+          isComplete={isComplete}
+          doneText={t("analysis.scan.results_locked")}
+          runningText={t("app.message_150")}
+        />
       </div>
       <div className="page-footnote">
         <Info size={15} />
@@ -1952,7 +2262,6 @@ function AnalysisReviewStage({
   cleanupPending,
   error,
   onToggle,
-  onToggleAll,
   onRescan,
   onExit,
   onSkip,
@@ -1960,6 +2269,8 @@ function AnalysisReviewStage({
   confirmOpen,
   onConfirmClose,
   onConfirm,
+  onSelectRecommended,
+  onClearSelection,
 }: {
   programName: string;
   traces: Trace[];
@@ -1967,7 +2278,6 @@ function AnalysisReviewStage({
   cleanupPending: boolean;
   error: string | null;
   onToggle: (id: string) => void;
-  onToggleAll: () => void;
   onRescan: () => void;
   onExit: () => void;
   onSkip: () => void;
@@ -1975,46 +2285,63 @@ function AnalysisReviewStage({
   confirmOpen: boolean;
   onConfirmClose: () => void;
   onConfirm: () => void;
+  onSelectRecommended: () => void;
+  onClearSelection: () => void;
 }) {
-  const systemTraces = traces.filter((trace) => trace.trace_type === "scheduled_task" || trace.trace_type === "service" || trace.trace_type === "driver");
-  const fileTraces = traces.filter((trace) => trace.trace_type !== "registry_key" && trace.trace_type !== "registry_value" && trace.trace_type !== "scheduled_task" && trace.trace_type !== "service" && trace.trace_type !== "driver");
-  const registryTraces = traces.filter((trace) => trace.trace_type === "registry_key" || trace.trace_type === "registry_value");
-  const selectedSize = traces.filter((trace) => selectedIds.has(trace.id)).reduce((sum, trace) => sum + (trace.size ?? 0), 0);
-  const selectableCount = traces.filter((trace) => !trace.is_critical).length;
-  const allSelected = selectableCount > 0 && selectedIds.size === selectableCount;
+  const [domain, setDomain] = useState<ReviewDomain>("all");
+  const visibleTraces = domain === "all"
+    ? traces
+    : traces.filter((trace) => traceCategory(trace) === domain);
+  const totalSize = traces.reduce((sum, trace) => sum + (trace.size ?? 0), 0);
+  const selectedSize = traces
+    .filter((trace) => selectedIds.has(trace.id))
+    .reduce((sum, trace) => sum + (trace.size ?? 0), 0);
   const uncertainSelectedCount = traces.filter((trace) => selectedIds.has(trace.id) && trace.confidence !== "high").length;
+  const hasSelection = selectedIds.size > 0;
 
   return (
     <div className={`page review-page${cleanupPending ? " is-cleaning" : ""}`} data-testid="analysis-review" aria-busy={cleanupPending}>
       <SectionHeader
+        icon={Search}
         title={t("analysis.review.title")}
         subtitle={t("analysis.review.subtitle", {
           value0: programName,
           value1: traces.length,
-          value2: formatBytes(traces.reduce((sum, trace) => sum + (trace.size ?? 0), 0)),
+          value2: formatBytes(totalSize),
           value3: selectedIds.size,
         })}
         action={<div className="review-header-actions">
           <button className="link-button" disabled={cleanupPending} onClick={onExit}>{t("uninstall.action.back_to_apps")}</button>
           <button className="link-button" disabled={cleanupPending} onClick={onRescan}><RotateCcw size={14} />{t("app.message_229")}</button>
-          <button className="link-button" disabled={cleanupPending} onClick={onToggleAll}><Check size={14} />{allSelected ? t("uninstall.action.clear_all") : t("uninstall.action.select_all")}</button>
         </div>}
       />
+      {/* 深度分析是只读诊断：默认不选任何项目，必须在顶部一次性说明这条边界。 */}
+      <div className="review-banner">
+        <TriangleAlert size={16} />
+        <span>{t("analysis.review.banner", { value0: traces.length })}</span>
+      </div>
       {cleanupPending && <div className="review-cleaning-banner" data-testid="analysis-cleaning"><Loader2 size={17} className="spinning" /><div><strong>{t("analysis.review.cleaning")}</strong><span>{t("analysis.review.cleaning_hint")}</span></div></div>}
       {error && <div className="uninstall-error" role="alert"><TriangleAlert size={16} /><div><strong>{t("analysis.review.failed_title")}</strong><span>{error}</span></div></div>}
-      <div className="review-tabs"><button className="active">{t("app.message_230")}{traces.length})</button><button>{t("app.message_231")}{fileTraces.length})</button><button>{t("app.message_232")}{registryTraces.length})</button><button>{t("app.message_233")}{systemTraces.length})</button></div>
-      <div className="trace-table card-surface">
-        <TraceGroup title={t("app.message_234", { value0: fileTraces.length })} traces={fileTraces} selectedIds={selectedIds} onToggle={onToggle} />
-        <TraceGroup title={t("app.message_235", { value0: registryTraces.length })} traces={registryTraces} selectedIds={selectedIds} onToggle={onToggle} />
-        <TraceGroup title={t("app.message_236", { value0: systemTraces.length })} traces={systemTraces} selectedIds={selectedIds} onToggle={onToggle} />
-      </div>
+      <ReviewFilterBar
+        traces={traces}
+        active={domain}
+        disabled={cleanupPending}
+        onChange={setDomain}
+        onSelectRecommended={onSelectRecommended}
+        onClear={onClearSelection}
+      />
+      <TraceReviewTable traces={visibleTraces} selectedIds={selectedIds} onToggle={onToggle} />
       <div className="review-footer">
-        <span>{t("app.message_237")}<strong>{formatBytes(selectedSize)}</strong></span>
+        <span>{t("uninstall.review.footer", { value0: selectedIds.size, value1: traces.length, value2: formatBytes(selectedSize) })}</span>
         <div>
           <button data-testid="analysis-skip-cleanup" className="secondary-button" disabled={cleanupPending} onClick={onSkip}>{t("analysis.action.skip_cleanup")}</button>
-          <button data-testid="analysis-clean" className="primary-button" disabled={cleanupPending || selectedIds.size === 0} onClick={onClean}>
+          <button data-testid="analysis-clean" className={hasSelection ? "primary-button" : "secondary-button"} disabled={cleanupPending || !hasSelection} onClick={onClean}>
             {cleanupPending ? <Loader2 size={16} className="spinning" /> : <Trash2 size={16} />}
-            {cleanupPending ? t("analysis.review.cleaning_short") : t("analysis.action.cleanup_selected")}
+            {cleanupPending
+              ? t("analysis.review.cleaning_short")
+              : hasSelection
+                ? t("uninstall.review.clean_button", { value0: selectedIds.size })
+                : t("analysis.action.cleanup_selected")}
           </button>
         </div>
       </div>
@@ -2052,15 +2379,22 @@ function AnalysisCompleteStage({
   const failed = results.filter((result) => !result.success);
   const freed = results.reduce((sum, result) => sum + result.bytes_freed, 0);
   const summaries = summarizeTraces(traces);
+  const nothingCleaned = results.length === 0;
 
   return (
     <div className="page complete-page" data-testid="analysis-complete">
-      <SectionHeader title={t("analysis.complete.title")} subtitle={t("analysis.complete.subtitle", { value0: programName })} />
+      <SectionHeader icon={FileText} title={t("analysis.complete.title")} subtitle={t("analysis.complete.subtitle", { value0: programName })} />
       <div className={`success-heading${failed.length > 0 ? " partial" : ""}`}>
         <span>{failed.length > 0 ? <TriangleAlert size={36} /> : <Check size={36} />}</span>
         <div>
           <h2>{failed.length > 0 ? t("analysis.complete.partial_title") : t("analysis.complete.success_title")}</h2>
-          <p>{failed.length > 0 ? t("analysis.complete.partial_detail") : t("analysis.complete.success_detail")}</p>
+          <p>
+            {failed.length > 0
+              ? t("analysis.complete.partial_detail")
+              : nothingCleaned
+                ? t("analysis.complete.skipped_note")
+                : t("analysis.complete.success_detail")}
+          </p>
         </div>
       </div>
       <div className="summary-grid card-surface">

@@ -1,5 +1,5 @@
 import { getLanguage, t } from "../i18n/index.ts";
-import { useEffect, useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { AlertTriangle, Archive, CheckCircle2, Download, FileText, Info, Loader2, PackageOpen, RefreshCw, RotateCcw, ShieldCheck, Trash2, X } from "lucide-react";
 import { useReportsStore } from "../stores/reports";
 import type { BackupSessionInfo, BackupSessionStatus, ReportExportFormat, ReportInfo, UninstallerReport } from "../types";
@@ -10,6 +10,20 @@ export function ReportCenter() {
   const store = useReportsStore();
   const load = useReportsStore((state) => state.load);
   useEffect(() => { if (isTauri()) void load(); }, [load]);
+  // 进入页面即展开最新一条记录：否则右侧长期空态，用户必须先点一次才能看到报告。
+  // 用 ref 记住已尝试过的 id，避免 open 失败时反复重试。
+  const reports = useReportsStore((state) => state.reports);
+  const selected = useReportsStore((state) => state.selected);
+  const actionLoading = useReportsStore((state) => state.actionLoading);
+  const openReport = useReportsStore((state) => state.open);
+  const autoOpened = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isTauri() || selected || actionLoading) return;
+    const latest = reports[0];
+    if (!latest || autoOpened.current === latest.id) return;
+    autoOpened.current = latest.id;
+    void openReport(latest.id);
+  }, [reports, selected, actionLoading, openReport]);
   const totalFailures = useMemo(() => store.reports.reduce((sum, report) => sum + report.failed_count, 0), [store.reports]);
   const totalWarnings = useMemo(() => store.reports.reduce((sum, report) => sum + report.warning_count, 0), [store.reports]);
   const deleteSelected = () => {

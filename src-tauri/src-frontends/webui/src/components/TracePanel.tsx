@@ -5,9 +5,6 @@ import {
   Archive,
   Check,
   CheckCircle2,
-  Database,
-  FileCode2,
-  FolderOpen,
   Info,
   Loader2,
   RefreshCw,
@@ -16,12 +13,15 @@ import {
 } from "lucide-react";
 import { t } from "../i18n/index.ts";
 import { formatBytes } from "../lib/utils";
-import { groupTraces, selectedTraceBytes, summarizeCleanResults } from "../lib/traceManager";
+import { selectedTraceBytes, summarizeCleanResults } from "../lib/traceManager";
 import { scanAreaLabel, scanStatusLabel } from "../lib/scanCoverage";
 import { useProgramsStore } from "../stores/programs";
 import type { Trace } from "../types";
 
 const isTauri = () => "__TAURI_INTERNALS__" in window;
+
+// 域标签只用于视觉分组：与扫描覆盖范围的四类口径保持一致，避免再出现「文件/注册表/系统」之外的隐藏分类。
+type TraceDomain = "files" | "user_data" | "registry" | "system";
 
 export function TracePanel() {
   const programs = useProgramsStore((state) => state.programs);
@@ -51,10 +51,10 @@ export function TracePanel() {
     () => programs.find((program) => program.id === selectedProgramId) ?? null,
     [programs, selectedProgramId],
   );
-  const groups = useMemo(() => groupTraces(traces), [traces]);
   const selectedBytes = selectedTraceBytes(traces, selectedTraces);
   const resultSummary = summarizeCleanResults(cleanResults);
   const hasResults = cleanResults.length > 0;
+  const protectedCount = traces.filter((trace) => trace.is_critical).length;
 
   const selectProgram = (programId: string) => {
     setSelectedProgramId(programId);
@@ -110,6 +110,7 @@ export function TracePanel() {
         </div>
       )}
 
+      {/* 选择器与扫描按钮合并成一行：原型要求进入页面就能立刻发起只读扫描。 */}
       <div className="trace-program-bar card-surface">
         <label>
           <span>{t("traces.program.label")}</span>
@@ -148,9 +149,9 @@ export function TracePanel() {
 
       <div className="trace-summary">
         <TraceStat label={t("traces.summary.found")} value={traces.length} />
-        <TraceStat label={t("traces.summary.selected")} value={selectedTraces.size} tone={selectedTraces.size > 0 ? "warning" : undefined} />
-        <TraceStat label={t("traces.summary.size")} value={formatBytes(selectedBytes)} />
-        <TraceStat label={t("traces.summary.protected")} value={traces.filter((trace) => trace.is_critical).length} tone="safe" />
+        <TraceStat label={t("traces.summary.selected")} value={selectedTraces.size} tone={selectedTraces.size > 0 ? "info" : undefined} />
+        <TraceStat label={t("traces.summary.policy")} value={t("app.message_146")} />
+        <TraceStat label={t("traces.summary.protected")} value={protectedCount} tone="safe" />
       </div>
 
       {scanAttempted && scanCoverage.length > 0 && (
@@ -174,24 +175,35 @@ export function TracePanel() {
         ) : traces.length === 0 ? (
           <TraceEmpty icon={<CheckCircle2 size={27} />} title={t("traces.empty.clean")} detail={t("traces.empty.clean_detail")} />
         ) : (
-          <div className="trace-manager-groups">
-            <TraceGroup title={t("traces.group.files", { value0: groups.files.length })} icon={<FolderOpen size={15} />} traces={groups.files} selectedIds={selectedTraces} disabled={hasResults || cleaning} onToggle={toggleTrace} />
-            <TraceGroup title={t("traces.group.registry", { value0: groups.registry.length })} icon={<Database size={15} />} traces={groups.registry} selectedIds={selectedTraces} disabled={hasResults || cleaning} onToggle={toggleTrace} />
-            <TraceGroup title={t("traces.group.system", { value0: groups.system.length })} icon={<ShieldCheck size={15} />} traces={groups.system} selectedIds={selectedTraces} disabled={hasResults || cleaning} onToggle={toggleTrace} />
+          <div className="trace-list">
+            {traces.map((trace) => (
+              <TraceRow
+                key={trace.id}
+                trace={trace}
+                selected={selectedTraces.has(trace.id)}
+                disabled={hasResults || cleaning}
+                onToggle={() => toggleTrace(trace.id)}
+              />
+            ))}
           </div>
         )}
       </div>
 
       <footer className="trace-manager-footer">
         <span>{selectedTraces.size === 0 ? t("traces.footer.none") : t("traces.footer.selected", { value0: selectedTraces.size, value1: formatBytes(selectedBytes) })}</span>
+        {/* 0 选中时必须退化为中性按钮：亮红色会让用户误以为已经可以执行破坏性清理。 */}
         <button
           type="button"
-          className="danger-button"
+          className={selectedTraces.size > 0 ? "danger-button" : "secondary-button"}
           disabled={selectedTraces.size === 0 || hasResults || cleaning}
           onClick={() => setConfirmOpen(true)}
         >
           {cleaning ? <Loader2 size={15} className="spinning" /> : <Trash2 size={15} />}
-          {cleaning ? t("traces.action.cleaning") : t("traces.action.clean")}
+          {cleaning
+            ? t("traces.action.cleaning")
+            : selectedTraces.size > 0
+              ? t("traces.action.clean_count", { value0: selectedTraces.size })
+              : t("traces.action.clean")}
         </button>
       </footer>
 
@@ -212,64 +224,47 @@ export function TracePanel() {
   );
 }
 
-function TraceGroup({
-  title,
-  icon,
-  traces,
-  selectedIds,
-  disabled,
-  onToggle,
-}: {
-  title: string;
-  icon: ReactNode;
-  traces: Trace[];
-  selectedIds: ReadonlySet<string>;
-  disabled: boolean;
-  onToggle: (traceId: string) => void;
-}) {
-  if (traces.length === 0) return null;
+function TraceRow({ trace, selected, disabled, onToggle }: { trace: Trace; selected: boolean; disabled: boolean; onToggle: () => void }) {
+  const domain = traceDomain(trace);
   return (
-    <section className="trace-manager-group">
-      <h2>{icon}{title}</h2>
-      {traces.map((trace) => (
-        <label className={`trace-manager-row${trace.is_critical ? " protected" : ""}`} key={trace.id}>
-          <input
-            type="checkbox"
-            checked={selectedIds.has(trace.id)}
-            disabled={disabled || trace.is_critical}
-            aria-label={t("traces.item.select", { value0: trace.path })}
-            onChange={() => onToggle(trace.id)}
-          />
-          <span className="trace-manager-check"><Check size={12} /></span>
-          <span className="trace-manager-icon"><TraceTypeIcon trace={trace} /></span>
-          <span className="trace-manager-copy"><strong>{trace.description?.trim() || traceTypeLabel(trace)}</strong><small>{trace.path}</small><em>{confidenceReasonLabel(trace)}</em></span>
-          <span className="trace-manager-size">{formatBytes(trace.size)}</span>
-          {trace.is_critical
-            ? <span className="trace-manager-confidence protected">{t("traces.confidence.protected_score", { value0: confidenceScore(trace) })}</span>
-            : <span className={`trace-manager-confidence ${trace.confidence}`}>{t("traces.confidence.score", { value0: confidenceLabel(trace.confidence), value1: confidenceScore(trace) })}</span>}
-        </label>
-      ))}
-    </section>
+    <label className={`trace-row-item${trace.is_critical ? " protected" : ""}`}>
+      <input
+        type="checkbox"
+        checked={selected}
+        disabled={disabled || trace.is_critical}
+        aria-label={t("traces.item.select", { value0: trace.path })}
+        onChange={onToggle}
+      />
+      <span className="trace-row-check"><Check size={12} /></span>
+      <span className={`trace-domain ${domain}`}>{t(`traces.tag.${domain}`)}</span>
+      <span className="trace-row-copy">
+        <strong>{trace.description?.trim() || traceTypeLabel(trace)}</strong>
+        <small className="trace-row-path">{trace.path}</small>
+      </span>
+      <span className="trace-row-size">{formatBytes(trace.size)}</span>
+      {trace.is_critical ? (
+        <span className="trace-manager-confidence protected" title={confidenceReasonLabel(trace)}>
+          {t("traces.confidence.protected_score", { value0: confidenceScore(trace) })}
+        </span>
+      ) : (
+        <span className={`trace-manager-confidence ${trace.confidence}`} title={confidenceReasonLabel(trace)}>
+          {t("traces.confidence.score", { value0: confidenceLabel(trace.confidence), value1: confidenceScore(trace) })}
+        </span>
+      )}
+    </label>
   );
 }
 
-function TraceTypeIcon({ trace }: { trace: Trace }) {
-  if (trace.trace_type === "registry_key" || trace.trace_type === "registry_value") return <Database size={14} />;
-  if (trace.trace_type === "scheduled_task" || trace.trace_type === "service" || trace.trace_type === "driver") return <ShieldCheck size={14} />;
-  return <FileCode2 size={14} />;
+// 域判定只按 trace_type 归类，不看路径文本：路径相似度属于扫描置信度问题，不应在这里二次猜测。
+function traceDomain(trace: Trace): TraceDomain {
+  if (trace.trace_type === "registry_key" || trace.trace_type === "registry_value") return "registry";
+  if (trace.trace_type === "scheduled_task" || trace.trace_type === "service" || trace.trace_type === "driver") return "system";
+  if (trace.trace_type === "appdata" || trace.trace_type === "shortcut") return "user_data";
+  return "files";
 }
 
 function traceTypeLabel(trace: Trace): string {
-  return {
-    registry_key: t("traces.type.registry_key"),
-    registry_value: t("traces.type.registry_value"),
-    file: t("traces.type.file"),
-    appdata: t("traces.type.appdata"),
-    shortcut: t("traces.type.shortcut"),
-    scheduled_task: t("traces.type.scheduled_task"),
-    service: t("traces.type.service"),
-    driver: t("traces.type.driver"),
-  }[trace.trace_type];
+  return t(`traces.type.${trace.trace_type}`);
 }
 
 function confidenceLabel(confidence: Trace["confidence"]): string {
@@ -290,7 +285,7 @@ function confidenceReasonLabel(trace: Trace): string {
   return t(`traces.reason.${reason}`);
 }
 
-function TraceStat({ label, value, tone }: { label: string; value: number | string; tone?: "warning" | "safe" }) {
+function TraceStat({ label, value, tone }: { label: string; value: number | string; tone?: "info" | "safe" }) {
   return <div className="trace-stat card-surface"><span>{label}</span><strong className={tone ?? ""}>{value}</strong></div>;
 }
 

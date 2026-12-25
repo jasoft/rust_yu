@@ -27,3 +27,17 @@ export function toggleAllSelectableIds<T extends { id: string; is_critical?: boo
     && selectableIds.every((id) => selectedIds.has(id));
   return allSelected ? new Set() : new Set(selectableIds);
 }
+
+/**
+ * 「全选推荐」只勾选扫描器能证明归属的高置信度且非关键项目。
+ * 中低置信度残留必须由用户逐项确认，不能被「一键推荐」顺带选中。
+ */
+export function selectRecommendedIds<T extends { id: string; is_critical?: boolean; confidence?: string }>(
+  items: T[],
+): Set<string> {
+  return new Set(
+    items
+      .filter((item) => !item.is_critical && item.confidence === "high")
+      .map((item) => item.id),
+  );
+}
