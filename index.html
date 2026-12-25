@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Rust Yu 界面重设计参考 · 实测截图与逆向规格</title>
+<meta name="description" content="Rust Yu v0.1.3 界面实测截图与逆向规格，用于界面重设计参考。" />
+<style>
+  :root{
+    --blue:#0878ec;--blue-strong:#0067d8;--blue-soft:#e9f4ff;
+    --surface:#fff;--surface-soft:#f7f9fc;--sidebar:#f4f8fc;
+    --border:#d9e1ea;--border-soft:#e9eef3;
+    --text:#17212b;--muted:#687786;--faint:#8e9aa6;
+    --warn:#8a5b00;--warn-bg:#fff8e6;--warn-border:#f0d08a;
+    --danger:#b43b31;--ok:#238443;
+    --radius:10px;--shadow:0 10px 30px rgba(42,64,84,.12),0 1px 3px rgba(42,64,84,.1);
+    --font:"Segoe UI Variable","Segoe UI","Microsoft YaHei UI",system-ui,sans-serif;
+    --mono:Consolas,"Cascadia Mono",monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{font-family:var(--font);font-size:14px;line-height:1.75;color:var(--text);
+    background:radial-gradient(circle at 15% 10%,#fafdff 0,#eef5fa 42%,#e8f0f6 100%);
+    -webkit-font-smoothing:antialiased}
+  a{color:var(--blue-strong);text-decoration:none}
+  a:hover{text-decoration:underline}
+  code{font-family:var(--mono);font-size:12.5px;padding:1px 5px;border:1px solid var(--border-soft);border-radius:4px;background:#eef3f8;color:#33424f}
+  h1,h2,h3,h4{line-height:1.35;margin:0}
+  .shell{display:grid;grid-template-columns:236px minmax(0,1fr);min-height:100vh}
+
+  /* 左侧目录，复刻应用侧栏的语义配色 */
+  .toc{position:sticky;top:0;height:100vh;overflow:auto;padding:18px 12px 24px;
+    background:var(--sidebar);border-right:1px solid var(--border);backdrop-filter:blur(18px) saturate(120%)}
+  .toc .brand{display:flex;gap:9px;align-items:center;padding:4px 8px 14px;border-bottom:1px solid var(--border-soft);margin-bottom:10px}
+  .toc .brand b{font-size:14px;font-weight:650}
+  .toc .brand small{display:block;color:var(--faint);font-size:11px;font-weight:400}
+  .toc .mark{width:24px;height:27px;display:grid;place-items:center;border-radius:7px 7px 9px 9px;
+    color:#fff;font-size:12px;font-weight:700;background:linear-gradient(145deg,#22c7ee,#0386e8);box-shadow:inset 0 0 0 1px rgba(255,255,255,.5)}
+  .toc a.item{display:block;padding:7px 10px;border-radius:7px;color:#4d5c69;font-size:13px}
+  .toc a.item:hover{background:rgba(225,234,242,.82);color:var(--text);text-decoration:none}
+  .toc a.item.sub{padding-left:20px;font-size:12.5px;color:var(--muted)}
+  .toc a.item.on{background:#e4f1fd;color:#0869c9;font-weight:600;position:relative}
+  .toc a.item.on::before{content:"";position:absolute;left:0;top:9px;width:3px;height:18px;border-radius:0 3px 3px 0;background:var(--blue)}
+  .toc .meta{margin-top:14px;padding:10px;border-top:1px solid var(--border-soft);color:var(--faint);font-size:11.5px;line-height:1.6}
+
+  main{min-width:0;padding:28px 32px 80px}
+  .wrap{max-width:1080px;margin:0 auto}
+
+  .hero{padding:26px 28px;border:1px solid var(--border);border-radius:var(--radius);background:var(--surface);box-shadow:var(--shadow)}
+  .hero h1{font-size:29px;letter-spacing:-.2px}
+  .hero p{margin:8px 0 0;color:var(--muted);max-width:70ch}
+  .chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
+  .chip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 11px;border-radius:14px;
+    border:1px solid var(--border);background:#fbfcfe;color:#4d5c69;font-size:12px}
+  .chip b{color:var(--text);font-weight:600}
+
+  section{margin-top:34px;scroll-margin-top:16px}
+  h2.sec{display:flex;align-items:center;gap:10px;font-size:20px;padding-bottom:10px;border-bottom:1px solid var(--border-soft)}
+  h2.sec .n{flex:0 0 auto;width:26px;height:26px;display:grid;place-items:center;border-radius:8px;
+    background:var(--blue-soft);color:var(--blue-strong);font-size:12px;font-weight:700}
+  h3{font-size:15.5px;margin:22px 0 8px;color:#33424f}
+  p{margin:10px 0}
+  ul,ol{margin:10px 0;padding-left:22px}
+  li{margin:5px 0}
+  .muted{color:var(--muted)}
+
+  .card{border:1px solid var(--border);border-radius:var(--radius);background:var(--surface);padding:18px 20px}
+  .card + .card{margin-top:14px}
+
+  .callout{display:flex;gap:12px;padding:14px 16px;border:1px solid var(--warn-border);border-left:4px solid #e0a92b;
+    border-radius:8px;background:var(--warn-bg);color:#4a3a12;font-size:13.5px}
+  .callout.info{border-color:#bcdcf6;border-left-color:var(--blue);background:#f2f9ff;color:#20435f}
+  .callout strong{color:inherit}
+
+  table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13px;background:var(--surface);
+    border:1px solid var(--border);border-radius:8px;overflow:hidden}
+  th,td{padding:9px 12px;text-align:left;border-bottom:1px solid var(--border-soft);vertical-align:top}
+  th{background:#f8fafc;color:#5a6875;font-weight:600;font-size:12px;white-space:nowrap}
+  tr:last-child td{border-bottom:0}
+  td code{white-space:nowrap}
+  .nowrap{white-space:nowrap}
+  .num{color:var(--faint);font-variant-numeric:tabular-nums}
+
+  pre{margin:12px 0;padding:14px 16px;overflow:auto;border:1px solid var(--border);border-radius:8px;
+    background:#fbfcfd;font-family:var(--mono);font-size:12.5px;line-height:1.7;color:#3d4b57}
+  pre.ascii{color:#3d4b57}
+
+  figure{margin:14px 0;border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;background:var(--surface)}
+  figure img{display:block;width:100%;height:auto;cursor:zoom-in}
+  figcaption{padding:9px 13px;border-top:1px solid var(--border-soft);background:#fbfcfd;color:var(--muted);font-size:12px}
+
+  .shot-table td:first-child{width:132px}
+  .thumb{display:block;width:120px;border:1px solid var(--border);border-radius:6px;cursor:zoom-in}
+
+  .gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(268px,1fr));gap:14px;margin-top:14px}
+  .gallery figure{margin:0}
+  .gallery img{aspect-ratio:16/10;object-fit:cover;object-position:top left}
+  .tag{display:inline-block;padding:1px 7px;border-radius:9px;font-size:11px;background:#eef3f8;color:#5a6875;border:1px solid var(--border-soft)}
+  .tag.bad{background:#fdf0ee;border-color:#f2c7c0;color:#a2382d}
+  .tag.ok{background:#eaf7ee;border-color:#bfe4cb;color:#1f7a3d}
+
+  .defects > li{margin:9px 0}
+  .defects b{color:#2c3a46}
+
+  footer{margin-top:46px;padding-top:18px;border-top:1px solid var(--border-soft);color:var(--faint);font-size:12px}
+
+  .lightbox{position:fixed;inset:0;z-index:50;align-items:center;justify-content:center;padding:26px;background:rgba(16,24,32,.86)}
+  .lightbox:not([hidden]){display:flex}
+  .lightbox img{max-width:100%;max-height:100%;border-radius:6px;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+  .lightbox button{position:absolute;top:16px;right:18px;width:34px;height:34px;border:0;border-radius:17px;
+    background:rgba(255,255,255,.16);color:#fff;font-size:19px;cursor:pointer}
+
+  @media (max-width:900px){
+    .shell{grid-template-columns:1fr}
+    .toc{position:static;height:auto;border-right:0;border-bottom:1px solid var(--border)}
+    main{padding:20px 16px 60px}
+    .hero{padding:20px}
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <nav class="toc" aria-label="目录">
+    <div class="brand">
+      <span class="mark">Y</span>
+      <b>界面重设计参考<small>Rust Yu v0.1.3</small></b>
+    </div>
+    <a class="item" href="#s1">1 · 采样做了什么</a>
+    <a class="item" href="#s2">2 · 复现环境</a>
+    <a class="item" href="#s3">3 · 设计令牌</a>
+    <a class="item" href="#s4">4 · 布局骨架</a>
+    <a class="item" href="#s5">5 · 页面清单</a>
+    <a class="item" href="#s6">6 · 卸载向导</a>
+    <a class="item sub" href="#s6-1">外壳与步骤条</a>
+    <a class="item sub" href="#s6-2">阶段 1 · 确认</a>
+    <a class="item sub" href="#s6-3">阶段 2 · 卸载与扫描</a>
+    <a class="item sub" href="#s6-4">阶段 3 · 复核</a>
+    <a class="item sub" href="#s6-5">阶段 4 · 完成</a>
+    <a class="item" href="#s7">7 · 现存问题</a>
+    <a class="item" href="#s8">8 · 重设计建议</a>
+    <a class="item" href="#s9">9 · 截图索引</a>
+    <div class="meta">
+      23 张真实桌面截图<br />采样 2026-12-25 · DPI 200%
+    </div>
+  </nav>
+
+  <main>
+    <div class="wrap">
+      <header class="hero">
+        <h1>Rust Yu 界面重设计参考</h1>
+        <p>实测截图 + 逆向规格。全部图片来自真实桌面原生窗口（非浏览器预览、非设计稿），可作为重设计前后的逐张对比基线。</p>
+        <div class="chips">
+          <span class="chip">版本 <b>0.1.3</b></span>
+          <span class="chip">采样 <b>2026-12-25</b></span>
+          <span class="chip">环境 <b>Windows 11 x64 · DPI 200%</b></span>
+          <span class="chip">窗口 <b>2800 × 1760</b></span>
+          <span class="chip">截图 <b>23 张</b></span>
+          <span class="chip">工具链 <b>x86_64-pc-windows-msvc</b></span>
+        </div>
+      </header>
+
+      <div class="callout info" style="margin-top:14px">
+        <div>
+          <strong>2026-12-25 修复记录</strong><br />
+          本文档发现的两处缺陷已修复并实机复测：「证据与策略」死入口已删除（侧栏 14 → 13 项），<code>npm run dev</code> 已绑定 <code>127.0.0.1</code>。原缺陷截图保留在第 9 节供前后对照。
+        </div>
+      </div>
+
+      <section id="s1">
+        <h2 class="sec"><span class="n">1</span>这次采样做了什么</h2>
+        <div class="card">
+          <ol>
+            <li>用 <code>msiexec /i Xplorer_0.3.1_x64.msi /qn</code> 安装测试夹具，ARP 键 <code>HKLM\...\Uninstall\{93CA8C7C-…}</code> 写入成功。</li>
+            <li>打开 Rust Yu，刷新列表 → 搜索 <code>Xplorer</code> → 选中 → 进入卸载向导，逐步截图。</li>
+            <li>走完 <b>确认 → 卸载与扫描 →（复核被跳过）→ 完成</b>，并在「卸载记录」中确认任务已落库。</li>
+            <li>卸载后校验：ARP 键消失、<code>C:\Program Files\Xplorer\</code> 目录消失，说明这是真实卸载而不是演示模式。</li>
+            <li>逐个点击侧栏 14 个入口截图，建立页面清单。</li>
+          </ol>
+        </div>
+      </section>
+
+      <section id="s2">
+        <h2 class="sec"><span class="n">2</span>复现环境（踩过的坑）</h2>
+        <p>debug 版 Tauri <b>不内嵌前端资源</b>，而是连 <code>tauri.conf.json</code> 里的 <code>devUrl</code> = <code>http://localhost:11000</code>。两个必须注意的点：</p>
+        <div class="callout">
+          <div>
+            <strong>坑 1：必须先起 Vite</strong>，否则窗口显示「localhost 拒绝连接」——这不是程序缺陷。<br />
+            <strong>坑 2：<code>npm run dev</code> 只监听 IPv6 <code>::1</code></strong>，而 WebView2 走 IPv4 <code>127.0.0.1</code>，仍然连不上。必须用 <code>npm run dev:preview</code>（即 <code>vite --host 127.0.0.1</code>）。
+          </div>
+        </div>
+        <pre><code>cd src-tauri\src-frontends\webui
+npm run dev:preview          # 关键：绑定 127.0.0.1:11000
+
+# 另开一个提权终端（GUI 带 requireAdministrator 清单）
+.\target\x86_64-pc-windows-msvc\debug\rust-yu-tauri.exe</code></pre>
+        <p class="muted">另外：MSI 安装需要管理员权限，普通权限下 <code>msiexec</code> 会返回 <code>1603 / Error 1925</code>。</p>
+      </section>
+
+      <section id="s3">
+        <h2 class="sec"><span class="n">3</span>设计令牌</h2>
+        <p>当前是一套 Fluent Light 语义变量（<code>src/index.css</code>），重设计应当<b>继续复用</b>而不是另起一套：</p>
+        <table>
+          <thead><tr><th>令牌</th><th>值</th><th>用途</th></tr></thead>
+          <tbody>
+            <tr><td><code>--blue</code></td><td><code>#0878ec</code></td><td>主色</td></tr>
+            <tr><td><code>--blue-strong</code></td><td><code>#0067d8</code></td><td>主色按压 / 描边</td></tr>
+            <tr><td><code>--blue-soft</code></td><td><code>#e9f4ff</code></td><td>主色浅底</td></tr>
+            <tr><td><code>--surface</code></td><td><code>rgba(255,255,255,.92)</code></td><td>卡片面</td></tr>
+            <tr><td><code>--surface-soft</code></td><td><code>#f7f9fc</code></td><td>次级面</td></tr>
+            <tr><td><code>--sidebar</code></td><td><code>rgba(244,248,252,.9)</code> + <code>blur(22px) saturate(120%)</code></td><td>侧栏</td></tr>
+            <tr><td><code>--border</code></td><td><code>#d9e1ea</code></td><td>主描边</td></tr>
+            <tr><td><code>--border-soft</code></td><td><code>#e9eef3</code></td><td>分隔线</td></tr>
+            <tr><td><code>--text</code></td><td><code>#17212b</code></td><td>正文</td></tr>
+            <tr><td><code>--muted</code></td><td><code>#687786</code></td><td>次要文字</td></tr>
+            <tr><td><code>--faint</code></td><td><code>#8e9aa6</code></td><td>提示文字</td></tr>
+            <tr><td><code>--shadow</code></td><td><code>0 10px 30px rgba(42,64,84,.12), 0 1px 3px rgba(42,64,84,.1)</code></td><td>外框</td></tr>
+          </tbody>
+        </table>
+        <p>字号阶梯：<code>caption 11 / secondary 12 / body 14 / subtitle 16 / title 24 / display 32</code>，已与 Win11 Fluent 对齐。</p>
+        <p><b>字体</b>：<code>Segoe UI Variable</code> → <code>Segoe UI</code> → <code>Microsoft YaHei UI</code>；等宽区域硬编码 <code>Consolas, "Cascadia Mono", monospace</code>（散落在约 10 处，建议提成 <code>--font-mono</code>）。</p>
+        <p>背景是全局径向渐变：<code>radial-gradient(circle at 15% 10%, #fafdff 0, #eef5fa 42%, #e8f0f6 100%)</code>。</p>
+      </section>
+
+      <section id="s4">
+        <h2 class="sec"><span class="n">4</span>布局骨架（实测尺寸）</h2>
+        <pre class="ascii">┌──────────────────────────────────────────────┐
+│ titlebar 48px（仅非 Tauri 环境渲染）          │
+├─────────┬────────────────────────────────────┤
+│ sidebar │ workspace                          │
+│ 182px   │ flex:1, bg rgba(255,255,255,.78)    │
+│         │ page padding 20/24/18              │
+└─────────┴────────────────────────────────────┘</pre>
+        <table>
+          <thead><tr><th>元素</th><th>规格</th></tr></thead>
+          <tbody>
+            <tr><td><code>.app-frame</code></td><td>min 800×600、1px <code>rgba(187,200,213,.92)</code> 边框、无圆角</td></tr>
+            <tr><td><code>.sidebar</code></td><td>182px 固定，<code>padding 14px 10px 12px</code>，右侧 1px 分隔</td></tr>
+            <tr><td><code>.nav-button</code></td><td>高 40px、圆角 7px、gap 11px、图标 17px、文字 14px</td></tr>
+            <tr><td>导航选中态</td><td>底 <code>#e4f1fd</code>、字 <code>#0869c9</code> 600 字重、左侧 3×21px 蓝色竖条</td></tr>
+            <tr><td>导航默认态</td><td>字 <code>#4d5c69</code>，hover 底 <code>rgba(225,234,242,.82)</code></td></tr>
+            <tr><td>主列表布局</td><td><code>grid: minmax(0,1fr) 205px</code>，gap 14px</td></tr>
+            <tr><td>过滤胶囊</td><td>高 31px、圆角 16px、选中 <code>#eef7ff</code> + <code>#80bdf6</code> 描边</td></tr>
+            <tr><td>主 / 次 / 危险按钮</td><td>高 38px、最小宽 116px、圆角 7px；主按钮 <code>linear-gradient(#1689ee,#0878df)</code></td></tr>
+            <tr><td>数据表</td><td>react-data-grid，字号 14px，行高约 90px（含双行副标题）</td></tr>
+            <tr><td>断点</td><td><b>只有一处</b> <code>@media (max-width:900px)</code> → 侧栏 146px、详情栏 178px、字号 13px</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="s5">
+        <h2 class="sec"><span class="n">5</span>页面清单与截图</h2>
+        <p>侧栏是 <b>13 个平铺入口</b>（11 个在上，设置 / 关于固定底部；开发者工具由设置里的开关动态插入）。原第 9 项「证据与策略」已于 2026-12-25 删除，见第 7 节 A.1。</p>
+        <table class="shot-table">
+          <thead><tr><th>截图</th><th>入口</th><th>页面职责（截图实测文案）</th></tr></thead>
+          <tbody>
+            <tr><td><img class="thumb zoom" src="./screenshots/01-installed-apps.png" alt="已安装应用" loading="lazy" /></td><td class="nowrap"><b>已安装应用</b></td><td>列表 + 右侧详情；顶部「批量卸载 / 强制卸载 / 刷新」；来源胶囊「全部 335 / 注册表 207 / MSI 44 / 商店 84」；表列「选择 / 名称 / 大小 / 最后使用时间 / 安装日期」；页脚「显示 335 个应用」</td></tr>
+            <tr><td><img class="thumb zoom" src="./screenshots/20-health.png" alt="软件健康" loading="lazy" /></td><td class="nowrap"><b>软件健康</b></td><td>4 张统计卡「平均健康分 80/100 · 需要复核 70 · 启用自启动 76 · 手动更新入口 110」；左侧评分列表（环形分数 + 状态标签 + 检查更新）；右侧「怎么解读」说明栏</td></tr>
+            <tr><td><img class="thumb zoom" src="./screenshots/21-startup.png" alt="自启动管理" loading="lazy" /></td><td class="nowrap"><b>自启动管理</b></td><td>双 Tab「逐项管理 / 按软件暂停」；统计「全部项目 258 · 已启用 164 · 已禁用 67 · 目标异常 27」；搜索 + 来源 + 状态 +「显示系统项(142)」；左侧表格 + 右侧详情</td></tr>
+            <tr><td><img class="thumb zoom" src="./screenshots/22-system-clean.png" alt="系统清理" loading="lazy" /></td><td class="nowrap"><b>系统清理</b></td><td>规则库 260730，「检测到 236 / 4075 条规则」；「选择推荐项 / 清空」；规则行列表</td></tr>
+            <tr><td><img class="thumb zoom" src="./screenshots/23-file-shredder.png" alt="文件粉碎" loading="lazy" /></td><td class="nowrap"><b>文件粉碎</b></td><td>顶部免责声明（SSD / TRIM / 快照 / 云副本不可绝对擦除）；「待处理目标 0 个选择」、添加文件 / 文件夹；3 档擦除方式卡（1 / 3 / 7 遍）；「安全分析」</td></tr>
+            <tr><td><img class="thumb zoom" src="./screenshots/24-backup.png" alt="备份与恢复" loading="lazy" /></td><td class="nowrap"><b>备份与恢复</b></td><td>统计「备份会话 15 · 可恢复项目 85 · 失败待处理 7 · 保护数据量 277.1 KB」；「只创建、不覆盖」策略条；会话列表</td></tr>
+            <tr><td><img class="thumb zoom" src="./screenshots/25-residues.png" alt="软件残留" loading="lazy" /></td><td class="nowrap"><b>软件残留</b></td><td>「安全清理边界」条；目标软件选择器；统计「发现残留 / 已选择 / 选中数据量 / 受保护」；「清理选中项」</td></tr>
+            <tr><td><img class="thumb zoom" src="./screenshots/26-install-monitor.png" alt="安装监控" loading="lazy" /></td><td class="nowrap"><b>安装监控</b></td><td>创建会话表单（已安装程序 / 会话类型 / 有效期 / 额外文件目录 / 额外注册表键）；「生成范围预览」→「开始记录安装前快照」；会话列表</td></tr>
+            <tr><td><img class="thumb zoom" src="./screenshots/92-nav-after-evidence-removal.png" alt="修复后侧栏" loading="lazy" /></td><td class="nowrap"><b>（原「证据与策略」已删除）</b></td><td><span class="tag ok">已修复</span> 该项原先点击后侧栏高亮、主区却回落成「已安装应用」。现已从 <code>navItems</code> 与 <code>NavKey</code> 中删除，侧栏为 13 项。修复前见第 9 节的 90。</td></tr>
+            <tr><td><img class="thumb zoom" src="./screenshots/16-uninstall-history.png" alt="卸载记录" loading="lazy" /></td><td class="nowrap"><b>卸载记录</b></td><td>统计「历史报告 1 · 失败项目 0 · 读取警告 0 · 证据格式 ZIP·JSON·CSV·REG」；任务列表；右侧「选择历史任务」空态</td></tr>
+            <tr><td><img class="thumb zoom" src="./screenshots/27-browser-plugins.png" alt="浏览器插件" loading="lazy" /></td><td class="nowrap"><b>浏览器插件</b></td><td>按浏览器分卡（Google Chrome · 2 个配置文件 · 21 个扩展 · 正在运行）；「缓存与临时文件」可勾选项带体积（399 MB / 634 MB …）</td></tr>
+            <tr><td><img class="thumb zoom" src="./screenshots/28-toolbox.png" alt="工具箱" loading="lazy" /></td><td class="nowrap"><b>工具箱</b></td><td>「8 / 8 个工具」卡片网格，每卡一句能力 + 一句安全边界；顶部声明「只负责导航和搜索」</td></tr>
+            <tr><td><img class="thumb zoom" src="./screenshots/29-settings.png" alt="设置" loading="lazy" /></td><td class="nowrap"><b>设置</b></td><td>显示语言（每种语言独立文件、切换后刷新）；开发者模式开关；「清理安全规则」3 条不可关闭的编号规则</td></tr>
+            <tr><td><img class="thumb zoom" src="./screenshots/30-about.png" alt="关于" loading="lazy" /></td><td class="nowrap"><b>关于</b></td><td>版本卡「Rust Yu v0.1.3」；三条承诺（安全优先 / 本机处理 / Windows x64）；技术栈「Tauri v2 · Rust · React」</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="s6">
+        <h2 class="sec"><span class="n">6</span>卸载向导逐步解析</h2>
+        <p>向导是覆盖在应用内的独立层，进入后<b>整个侧栏被禁用</b>（<code>uninstallFlowActive</code> → <code>disabled</code>），只有底部「停止卸载流程」能退出。</p>
+
+        <h3 id="s6-1">6.1 外壳</h3>
+        <ul>
+          <li>顶部：盾牌图标 + 「卸载向导」/ 副标题「正在处理：Xplorer」；右上角「第 N / 4 阶段」。</li>
+          <li>步骤条：4 节点「确认 / 卸载与扫描 / 复核 / 完成」，节点间一条横线；已完成＝绿色对勾，当前＝蓝色实心编号，未来＝灰色空圈。</li>
+        </ul>
+
+        <h3 id="s6-2">6.2 阶段 1 · 确认</h3>
+        <figure>
+          <img class="zoom" src="./screenshots/10-uninstall-1-confirm.png" alt="向导 1/4 确认卸载" loading="lazy" />
+          <figcaption>阶段 1「确认卸载」：居中窄卡片，约 470px 宽</figcaption>
+        </figure>
+        <p>标题「确认卸载」、副标题「请在继续前检查卸载范围和安全选项」。内容是一张<b>居中窄卡片（约 470px）</b>，自上而下：</p>
+        <ol>
+          <li>程序行：图标 + Xplorer / Justin Maximillian Kimlim · 13 MB</li>
+          <li>琥珀色风险横幅：「检测到中等风险」+ 一句解释</li>
+          <li>「风险影响」表：程序文件将被删除（中等）/ 注册表项将被修改（中等）/ 可能影响其他程序（低）/ 个人数据影响（无）</li>
+          <li>两张「自动执行」条：保存卸载前程序记录、卸载后扫描残留</li>
+          <li>底部「取消」+「开始卸载」</li>
+        </ol>
+        <div class="callout"><div><strong>问题：</strong>卡片只占视口宽度的约 17%，两侧大片空白；风险等级用中文文字（中等 / 低 / 无）而非色彩编码，扫读成本高。</div></div>
+
+        <h3 id="s6-3">6.3 阶段 2 · 卸载与扫描</h3>
+        <figure>
+          <img class="zoom" src="./screenshots/12-uninstall-2-scanning.png" alt="向导 2/4 四区域扫描中" loading="lazy" />
+          <figcaption>阶段 2：左侧大环形进度 + 右侧固定 4 行扫描面板 + 底部统计与实时日志</figcaption>
+        </figure>
+        <p>左侧大环形进度（0 → 分析中 → 完成），右侧「卸载与扫描进度」面板固定 4 行：</p>
+        <table>
+          <thead><tr><th>区块</th><th>副标题</th><th>进行中</th><th>完成</th></tr></thead>
+          <tbody>
+            <tr><td>程序文件</td><td><code>C:\Program Files\Xplorer\</code> / 安装目录、缓存与快捷方式</td><td>正在扫描… 探测中</td><td>已完成 · N 项</td></tr>
+            <tr><td>用户数据</td><td><code>%APPDATA% · %LOCALAPPDATA%</code> / 配置、缓存与用户级数据</td><td>同上</td><td>同上</td></tr>
+            <tr><td>注册表</td><td><code>HKCU · HKLM\Software</code> / 卸载项、设置与文件关联</td><td>同上</td><td>同上</td></tr>
+            <tr><td>系统集成</td><td>服务 · 任务 · 驱动 / 仅检查明确关联的系统项</td><td>同上</td><td>同上</td></tr>
+          </tbody>
+        </table>
+        <p>底部两组：「扫描统计」（扫描区域 4/4、发现项目、预计大小、扫描策略＝保守匹配）+「扫描引擎实时日志」（等宽字体，按时间戳滚动）。实测耗时约 12 秒，期间无骨架屏，靠环形进度 + 日志维持「在动」的感觉。</p>
+        <figure>
+          <img class="zoom" src="./screenshots/13-uninstall-2-scan-result.png" alt="向导 2/4 扫描完成" loading="lazy" />
+          <figcaption>扫描完成态：4 个区域共发现 0 项残留，底部出现「下一步：查看结果」</figcaption>
+        </figure>
+
+        <h3 id="s6-4">6.4 阶段 3 · 复核 —— 实测被跳过</h3>
+        <p>本次扫描发现 0 项残留，点「下一步：查看结果」后<b>直接跳到第 4/4 阶段</b>，步骤条上的「复核」显示为已完成但用户从未看到该页。0 结果时跳过是合理的，但步骤条与右上角计数会让人误以为漏看了一页。</p>
+
+        <h3 id="s6-5">6.5 阶段 4 · 完成</h3>
+        <figure>
+          <img class="zoom" src="./screenshots/14-uninstall-4-complete.png" alt="向导 4/4 卸载完成" loading="lazy" />
+          <figcaption>阶段 4：大号绿色对勾圆环 + 4 张统计卡 + 报告面板</figcaption>
+        </figure>
+        <p>大号绿色对勾圆环 +「Xplorer 已成功卸载」；4 张统计卡「扫描发现 0 项 / 已清理 0 项 / 保留跳过 0 项 / 释放空间 0 B」；「扫描与清理报告」面板（展开完整报告 + 时间戳日志）；底部「查看完整报告」+「完成」。</p>
+        <p>点「完成」回到已安装应用列表，「卸载记录」中新增一条「Xplorer 2026/12/25 13:39:54 · df656d8b 成功」。</p>
+        <figure>
+          <img class="zoom" src="./screenshots/16-uninstall-history.png" alt="卸载记录" loading="lazy" />
+          <figcaption>卸载记录：本次任务已落库，可重开报告并导出证据包</figcaption>
+        </figure>
+      </section>
+
+      <section id="s7">
+        <h2 class="sec"><span class="n">7</span>现存问题清单（实测证据）</h2>
+
+        <h3>A. 功能性缺陷</h3>
+        <ol class="defects">
+          <li><span class="tag ok">已修复</span> <b>「证据与策略」曾是死入口。</b>原先 <code>navItems</code> 里有 <code>{ id: "evidence" }</code>、<code>NavKey</code> 也包含它，但渲染分支里没有 <code>activeNav === "evidence"</code>，于是 fallthrough 到默认的 <code>AppsStage</code>：侧栏高亮「证据与策略」，主区却显示「已安装应用」（<a href="#s9">90</a>）。现已从 <code>navItems</code> 与 <code>NavKey</code> 删除该项，并同步移除 <code>app.message_039</code> 翻译键；<code>tests/softwareInformationArchitecture.test.mjs</code> 里既有的 <code>removes the ambiguous evidence-and-policy destination</code> 正是锁定此决策的测试。实机复测侧栏 13 项、无该项（<a href="#s9">92</a>）。</li>
+          <li><b>反向不一致：</b><code>activeNav === "inventory"</code> 有完整渲染分支（<code>App.tsx:745</code>，软件清单对比），但 <code>navItems</code> 里没有对应入口，只能从「工具箱」进。</li>
+        </ol>
+
+        <h3>B. 信息架构</h3>
+        <ol class="defects" start="3">
+          <li>13 个平铺入口没有分组，且「清理 / 卸载」相关占了 5 个（系统清理、软件残留、备份与恢复、安装监控、卸载记录），语义互相重叠，用户难以判断该去哪。</li>
+          <li>开发者模式开关会让侧栏<b>动态多出一项</b>，造成布局跳变。</li>
+          <li>「已安装应用」同时承担两种完全不同的任务：浏览管理（列表 + 详情栏）和卸载向导（近全屏流程），进入向导后侧栏整体禁用，无法中途去查别的页面。</li>
+        </ol>
+
+        <h3>C. 视觉与布局</h3>
+        <ol class="defects" start="6">
+          <li>详情栏硬编码 205px，窗口取最小值 800px 时表格可用宽度不足 500px，「大小」列被截断成「38 ME…」，并出现横向滚动条。</li>
+          <li><b>侧栏在最小窗口尺寸下被裁切（已实测，删掉死入口后依然存在）。</b>窗口缩到 <code>tauri.conf.json</code> 声明的下限 800×600（DPI 200% → 物理 1600×1200）后，UI Automation 报出「关于」按钮 <code>y=1218</code>、<code>bottom=1298</code>，而窗口高度只有 <code>1200</code>；<code>.app-frame</code> 是 <code>overflow: hidden</code>，所以「关于」被切掉且无法滚动到。删除「证据与策略」后该按钮仅上移 88px（原 <code>y=1306</code>）仍越界，说明根因是侧栏总高超过最小窗口高度、而非某个入口。证据图 <a href="#s9">91</a>（修复前）。</li>
+          <li><b>每一行都挂一枚绿色「可分析」胶囊</b>，零信息量、纯噪声，还和真正的状态标签抢注意力。</li>
+          <li>四种语义共用同一套绿色：可分析 / 已启用 / 状态良好 / 成功。没有图例，也没有色彩区分。</li>
+          <li>「软件健康」首屏是空转圈（正在读取程序、自启动和本机使用缓存…）超过 10 秒，无骨架屏、无局部先出。</li>
+          <li>「系统清理」的空态文字「没有发现可清理内容」与仍然可点的「选择推荐项 / 清空」并存，操作与状态矛盾。</li>
+          <li>卸载向导阶段 1 的卡片宽度只占视口约 17%，信息被挤在中间一条，两侧完全空置。</li>
+        </ol>
+
+        <h3>D. 代码结构（直接决定重设计成本）</h3>
+        <ol class="defects" start="13">
+          <li><code>App.tsx</code> <b>2173 行</b>，同时容纳 <code>AppsStage</code>、<code>Sidebar</code>、<code>SettingsPage</code>、<code>AboutPage</code> 以及注册表值表格。</li>
+          <li>全部样式在单个 <code>index.css</code>（445 行、151 KB，多数规则挤在超长单行里），无法按组件隔离，也无法做 diff review。</li>
+          <li><b>没有共享的页面基元</b>：页头各写各的（<code>StartupManager.tsx:88</code>、<code>HealthCenter.tsx:43</code> 各自 <code>&lt;h1&gt;</code>），统计卡各写各的（<code>health-stat</code>、<code>report-stat</code>、<code>stat</code>），空态 / 横幅同样重复。违反项目「通用功能必须抽成公共类和函数」的约定，也是重设计时最大的返工来源。</li>
+          <li>只有 1 个断点（900px）；窗口上限未约束，2800px 宽度下所有栅格被等比拉长。</li>
+          <li>i18n 键是不可读的流水号（<code>app.message_032</code> … <code>app.message_044</code> 就是侧栏 13 项），共 1178 个键 / 2 种语言；改动文案时无法从键名判断影响面。</li>
+          <li>进度条宽度用内联样式现算（<code>FileShredderPage.tsx:70</code>、<code>DeveloperToolsPage.tsx:252</code>）。</li>
+        </ol>
+      </section>
+
+      <section id="s8">
+        <h2 class="sec"><span class="n">8</span>给重设计的落地建议</h2>
+        <div class="callout info">
+          <div>
+            <strong>必须保留的行为约束</strong>（这是产品安全模型，不是视觉偏好）
+          </div>
+        </div>
+        <ul>
+          <li>分析（dry-run）→ 确认 → 执行 → 复核，这条顺序在卸载、清理、粉碎、自启动四类流程里都不能合并。</li>
+          <li>未确认归属的项目默认保留；清理前必须备份，备份失败即中止。</li>
+          <li>界面文字 100% 走 i18n，中英两份键与占位符完全一致（<code>test:i18n</code> 会校验）。</li>
+          <li>复用现有 Fluent Light 令牌，不引入第二套深色主题。</li>
+          <li>管理权限边界、UAC 提权入口保持不变。</li>
+        </ul>
+
+        <h3>建议的结构性改造（按收益排序）</h3>
+        <ol>
+          <li><s>先补 <code>evidence</code> 页或直接删掉该入口</s> —— 已按既定决策删除（见第 7 节 A.1）。下一步应处理「侧栏最小高度裁切」。</li>
+          <li>抽出 4 个基元组件：<code>PageHeader</code>（图标 + 标题 + 副标题 + 右侧动作）、<code>StatCard</code>、<code>EmptyState</code>、<code>Banner(severity)</code>。现有 14 个页面有 12 个在重复实现它们。</li>
+          <li>侧栏收敛到 6–7 个一级项并分组：应用（已安装 / 健康 / 自启动）、清理（系统清理 / 残留 / 粉碎）、证据（备份 / 安装监控 / 卸载记录）、工具（插件 / 工具箱），设置与关于固定底部。分组后可从根上消除最小窗口下的裁切。</li>
+          <li>详情栏从固定 205px 改为可拖拽或按断点切换为抽屉，并给表格做列优先级（窄屏先隐藏「最后使用时间」）。</li>
+          <li>去掉全行重复的「可分析」胶囊，把空间留给真实状态（失效安装、目标异常、已启用 / 已禁用）。</li>
+          <li>给向导阶段 1 的卡片加最大宽度约束（如 <code>min(720px, 100%)</code>），并把风险等级改成色块 + 文字双编码。</li>
+          <li>拆 <code>App.tsx</code>：页面级组件移入 <code>components/pages/</code>，样式按组件拆分或引入 CSS Modules，至少让新样式不再追加到那个 151 KB 的单文件里。</li>
+          <li>i18n 键名改为语义化命名（<code>nav.apps</code>、<code>nav.health</code>…），可与第 2 步一并迁移。</li>
+        </ol>
+      </section>
+
+      <section id="s9">
+        <h2 class="sec"><span class="n">9</span>截图索引（23 张）</h2>
+        <p class="muted">点击任意图片可放大查看。</p>
+        <div class="gallery">
+          <figure><img class="zoom" src="./screenshots/01-installed-apps.png" alt="已安装应用" loading="lazy" /><figcaption>01 · 已安装应用（默认首屏）</figcaption></figure>
+          <figure><img class="zoom" src="./screenshots/02-installed-apps-search.png" alt="搜索 Xplorer" loading="lazy" /><figcaption>02 · 搜索 Xplorer 后的单结果态</figcaption></figure>
+          <figure><img class="zoom" src="./screenshots/10-uninstall-1-confirm.png" alt="确认卸载" loading="lazy" /><figcaption>10 · 向导 1/4 确认卸载</figcaption></figure>
+          <figure><img class="zoom" src="./screenshots/11-uninstall-2-progress.png" alt="卸载启动" loading="lazy" /><figcaption>11 · 向导 2/4 卸载启动</figcaption></figure>
+          <figure><img class="zoom" src="./screenshots/12-uninstall-2-scanning.png" alt="扫描中" loading="lazy" /><figcaption>12 · 向导 2/4 四区域扫描中</figcaption></figure>
+          <figure><img class="zoom" src="./screenshots/13-uninstall-2-scan-result.png" alt="扫描完成" loading="lazy" /><figcaption>13 · 向导 2/4 扫描完成（0 项）</figcaption></figure>
+          <figure><img class="zoom" src="./screenshots/14-uninstall-4-complete.png" alt="卸载完成" loading="lazy" /><figcaption>14 · 向导 4/4 卸载完成</figcaption></figure>
+          <figure><img class="zoom" src="./screenshots/15-uninstall-back-to-list.png" alt="回到列表" loading="lazy" /><figcaption>15 · 完成后回到列表</figcaption></figure>
+          <figure><img class="zoom" src="./screenshots/16-uninstall-history.png" alt="卸载记录" loading="lazy" /><figcaption>16 · 卸载记录（含本次任务）</figcaption></figure>
+          <figure><img class="zoom" src="./screenshots/20-health.png" alt="软件健康" loading="lazy" /><figcaption>20 · 软件健康（完整数据态）</figcaption></figure>
+          <figure><img class="zoom" src="./screenshots/21-startup.png" alt="自启动管理" loading="lazy" /><figcaption>21 · 自启动管理</figcaption></figure>
+          <figure><img class="zoom" src="./screenshots/22-system-clean.png" alt="系统清理" loading="lazy" /><figcaption>22 · 系统清理</figcaption></figure>
+          <figure><img class="zoom" src="./screenshots/23-file-shredder.png" alt="文件粉碎" loading="lazy" /><figcaption>23 · 文件粉碎</figcaption></figure>
+          <figure><img class="zoom" src="./screenshots/24-backup.png" alt="备份与恢复" loading="lazy" /><figcaption>24 · 备份与恢复</figcaption></figure>
+          <figure><img class="zoom" src="./screenshots/25-residues.png" alt="软件残留" loading="lazy" /><figcaption>25 · 软件残留</figcaption></figure>
+          <figure><img class="zoom" src="./screenshots/26-install-monitor.png" alt="安装监控" loading="lazy" /><figcaption>26 · 安装监控</figcaption></figure>
+          <figure><img class="zoom" src="./screenshots/27-browser-plugins.png" alt="浏览器插件" loading="lazy" /><figcaption>27 · 浏览器插件</figcaption></figure>
+          <figure><img class="zoom" src="./screenshots/28-toolbox.png" alt="工具箱" loading="lazy" /><figcaption>28 · 工具箱</figcaption></figure>
+          <figure><img class="zoom" src="./screenshots/29-settings.png" alt="设置" loading="lazy" /><figcaption>29 · 设置</figcaption></figure>
+          <figure><img class="zoom" src="./screenshots/30-about.png" alt="关于" loading="lazy" /><figcaption>30 · 关于</figcaption></figure>
+          <figure><img class="zoom" src="./screenshots/90-defect-evidence-nav.png" alt="缺陷证据：证据与策略" loading="lazy" /><figcaption>90 · 缺陷证据（修复前）：证据与策略 → 渲染成已安装应用</figcaption></figure>
+          <figure><img class="zoom" src="./screenshots/91-defect-sidebar-overflow.png" alt="缺陷证据：侧栏裁切" loading="lazy" /><figcaption>91 · 缺陷证据：800×600 下「关于」被裁切（未修复）</figcaption></figure>
+          <figure><img class="zoom" src="./screenshots/92-nav-after-evidence-removal.png" alt="修复后侧栏" loading="lazy" /><figcaption>92 · 修复后：侧栏 13 项，已无「证据与策略」</figcaption></figure>
+        </div>
+      </section>
+
+      <footer>
+        Rust Yu v0.1.3 · 界面重设计参考 · 采样 2026-12-25 · 23 张真实桌面截图<br />
+        若图片无法显示，说明 <code>screenshots/</code> 目录未随页面一起发布。
+      </footer>
+    </div>
+  </main>
+</div>
+
+<div class="lightbox" id="lightbox" hidden><button type="button" aria-label="关闭">×</button><img alt="" /></div>
+<script>
+  // 点击图片放大；点击遮罩或按 Esc 关闭。纯静态页，不依赖任何外部脚本。
+  (function () {
+    var box = document.getElementById('lightbox');
+    var big = box.querySelector('img');
+    document.addEventListener('click', function (event) {
+      var img = event.target.closest('img.zoom');
+      if (img) {
+        big.src = img.src;
+        big.alt = img.alt;
+        box.hidden = false;
+        return;
+      }
+      if (box.contains(event.target)) { box.hidden = true; }
+    });
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') { box.hidden = true; }
+    });
+  })();
+</script>
+</body>
+</html>
