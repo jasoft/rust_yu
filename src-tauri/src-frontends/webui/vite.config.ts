@@ -11,6 +11,10 @@ export default defineConfig({
   },
   server: {
     port: 11000,
+    // Windows 上 Vite 默认只监听 IPv6 的 ::1，而 Tauri 的 WebView2 通过 IPv4 访问
+    // devUrl 里的 localhost，结果是窗口显示“localhost 拒绝连接”。显式绑定 IPv4 回环，
+    // 让 `npm run dev` 与 `npm run dev:preview` 都能被桌面窗口访问。
+    host: "127.0.0.1",
     strictPort: true,
   },
   clearScreen: false,

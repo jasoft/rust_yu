@@ -37,7 +37,6 @@ const zhCN = {
   "app.message_036": "备份与恢复",
   "app.message_037": "软件残留",
   "app.message_038": "安装监控",
-  "app.message_039": "证据与策略",
   "app.message_040": "卸载记录",
   "app.message_041": "浏览器插件",
   "app.message_042": "工具箱",

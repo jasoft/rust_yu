@@ -37,7 +37,6 @@ const enUS = {
   "app.message_036": "Backup and recovery",
   "app.message_037": "Software leftovers",
   "app.message_038": "Install monitoring",
-  "app.message_039": "Evidence and policy",
   "app.message_040": "Uninstall records",
   "app.message_041": "Browser extensions",
   "app.message_042": "Toolbox",

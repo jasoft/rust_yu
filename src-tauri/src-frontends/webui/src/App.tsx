@@ -108,7 +108,7 @@ import {
 type Stage = UninstallWorkflowStage | AnalysisWorkflowStage;
 type ScanStatus = "uninstalling" | "verifying" | "scanning" | "complete";
 type ScanMode = "uninstall" | "deep-analysis";
-type NavKey = "apps" | "health" | "startup" | "cleaner" | "shredder" | "backups" | "traces" | "monitor" | "inventory" | "evidence" | "reports" | "plugins" | "tools" | "developer" | "settings" | "about";
+type NavKey = "apps" | "health" | "startup" | "cleaner" | "shredder" | "backups" | "traces" | "monitor" | "inventory" | "reports" | "plugins" | "tools" | "developer" | "settings" | "about";
 
 export interface UiProgram {
   id: string;
@@ -963,6 +963,10 @@ function TitleBar() {
 }
 
 const navItems: { id: NavKey; label: string; icon: typeof Package }[] = [
+  // “证据与策略”入口已移除：它从来没有对应的渲染分支，点击只会让侧栏高亮、主区回落成
+  // 已安装应用列表，用户会以为功能坏了。它的能力已经分别落在“卸载记录”（报告与证据包导出）
+  // 和“备份与恢复”（清理前快照）里；tests/softwareInformationArchitecture.test.mjs 也锁定了
+  // 这个决策，不要再加回来。
   { id: "apps", label: t("app.message_032"), icon: Grid2X2 },
   { id: "health", label: t("app.message_033"), icon: Activity },
   { id: "startup", label: t("app.message_034"), icon: Zap },
@@ -971,7 +975,6 @@ const navItems: { id: NavKey; label: string; icon: typeof Package }[] = [
   { id: "backups", label: t("app.message_036"), icon: ShieldCheck },
   { id: "traces", label: t("app.message_037"), icon: Archive },
   { id: "monitor", label: t("app.message_038"), icon: SquareActivity },
-  { id: "evidence", label: t("app.message_039"), icon: FileCode2 },
   { id: "reports", label: t("app.message_040"), icon: FileText },
   { id: "plugins", label: t("app.message_041"), icon: AppWindow },
   { id: "tools", label: t("app.message_042"), icon: Wrench },

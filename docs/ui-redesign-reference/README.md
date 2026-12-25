@@ -2,7 +2,9 @@
 
 > 采样日期：2026-12-25 · 版本 `0.1.3` · 采样环境：Windows 11 x64、DPI 缩放 200%、窗口 2800×1760
 > 采样方式：启动 debug 版 `rust-yu-tauri.exe`，通过 UI Automation + 窗口截图逐页操作；卸载流程使用 `.resources/Xplorer_0.3.1_x64.msi` 真实安装后完整走完。
-> 全部截图位于 [`screenshots/`](./screenshots)，共 22 张，均为真实桌面原生窗口截图（非浏览器预览、非设计稿）。
+> 全部截图位于 [`screenshots/`](./screenshots)，共 23 张，均为真实桌面原生窗口截图（非浏览器预览、非设计稿）。
+>
+> **2026-12-25 修复记录**：本文档发现的两个 UI 缺陷已修复并复测——「证据与策略」死入口已删除（侧栏 14 → 13 项），`npm run dev` 已绑定 `127.0.0.1`。原缺陷截图保留供对照，修复后状态见 §5 与 §7 A.1。
 
 ---
 
@@ -23,11 +25,11 @@
 debug 版 Tauri 不内嵌前端资源，而是连 `tauri.conf.json` 里的 `devUrl` = `http://localhost:11000`。两个必须注意的点：
 
 - **必须先起 Vite，否则窗口显示 `localhost 拒绝连接`。** 这不是程序缺陷。
-- **`npm run dev` 在 Windows 上只监听 IPv6 `::1`，WebView2 走 IPv4 `127.0.0.1`，仍然连不上。** 必须用 `npm run dev:preview`（即 `vite --host 127.0.0.1`）。
+- **（已修复）`npm run dev` 曾经只监听 IPv6 `::1`，WebView2 走 IPv4 `127.0.0.1`，仍然连不上。** 现在 `vite.config.ts` 的 `server.host` 已显式设为 `127.0.0.1`，`dev` 与 `dev:preview` 都能被桌面窗口访问。
 
 ```powershell
 cd src-tauri\src-frontends\webui
-npm run dev:preview          # 关键：绑定 127.0.0.1:11000
+npm run dev                  # 已绑定 127.0.0.1:11000（旧版本需用 dev:preview）
 
 # 另开一个提权终端（GUI 带 requireAdministrator 清单）
 .\target\x86_64-pc-windows-msvc\debug\rust-yu-tauri.exe
@@ -93,7 +95,7 @@ npm run dev:preview          # 关键：绑定 127.0.0.1:11000
 
 ## 5. 页面清单与截图
 
-侧栏是 **14 个平铺入口**（12 个在上，设置/关于固定底部；开发者工具由设置里的开关动态插入）。
+侧栏是 **13 个平铺入口**（11 个在上，设置/关于固定底部；开发者工具由设置里的开关动态插入）。原第 9 项「证据与策略」已于 2026-12-25 删除，见 §7 A.1。
 
 | # | 入口 | 页面职责（截图实测文案） | 截图 |
 |---|---|---|---|
@@ -105,12 +107,13 @@ npm run dev:preview          # 关键：绑定 127.0.0.1:11000
 | 6 | 备份与恢复 | 统计 `备份会话 15 · 可恢复项目 85 · 失败待处理 7 · 保护数据量 277.1 KB`；「只创建、不覆盖」策略条；会话列表 | [24](./screenshots/24-backup.png) |
 | 7 | 软件残留 | 「安全清理边界」条；目标软件选择器；统计 `发现残留/已选择/选中数据量/受保护`；`清理选中项` | [25](./screenshots/25-residues.png) |
 | 8 | 安装监控 | 创建会话表单（已安装程序 / 会话类型 / 有效期 / 额外文件目录 / 额外注册表键）；`生成范围预览` → `开始记录安装前快照`；会话列表 | [26](./screenshots/26-install-monitor.png) |
-| 9 | 证据与策略 | **渲染缺失，实际显示「已安装应用」**（见 §7 缺陷 1） | [90 缺陷证据](./screenshots/90-defect-evidence-nav.png) |
-| 10 | 卸载记录 | 统计 `历史报告 1 · 失败项目 0 · 读取警告 0 · 证据格式 ZIP·JSON·CSV·REG`；任务列表；右侧「选择历史任务」空态 | [16](./screenshots/16-uninstall-history.png) |
-| 11 | 浏览器插件 | 按浏览器分卡（`Google Chrome · 2 个配置文件 · 21 个扩展 · 正在运行`）；「缓存与临时文件」可勾选项带体积（399 MB / 634 MB …） | [27](./screenshots/27-browser-plugins.png) |
-| 12 | 工具箱 | `8 / 8 个工具` 卡片网格，每卡含一句能力 + 一句安全边界；顶部声明「只负责导航和搜索」 | [28](./screenshots/28-toolbox.png) |
-| 13 | 设置 | 显示语言（每种语言独立文件、切换后刷新）；开发者模式开关；「清理安全规则」3 条不可关闭的编号规则 | [29](./screenshots/29-settings.png) |
-| 14 | 关于 | 版本卡 `Rust Yu v0.1.3`；三条承诺（安全优先 / 本机处理 / Windows x64）；技术栈 `Tauri v2 · Rust · React` | [30](./screenshots/30-about.png) |
+| 9 | 卸载记录 | 统计 `历史报告 1 · 失败项目 0 · 读取警告 0 · 证据格式 ZIP·JSON·CSV·REG`；任务列表；右侧「选择历史任务」空态 | [16](./screenshots/16-uninstall-history.png) |
+| 10 | 浏览器插件 | 按浏览器分卡（`Google Chrome · 2 个配置文件 · 21 个扩展 · 正在运行`）；「缓存与临时文件」可勾选项带体积（399 MB / 634 MB …） | [27](./screenshots/27-browser-plugins.png) |
+| 11 | 工具箱 | `8 / 8 个工具` 卡片网格，每卡含一句能力 + 一句安全边界；顶部声明「只负责导航和搜索」 | [28](./screenshots/28-toolbox.png) |
+| 12 | 设置 | 显示语言（每种语言独立文件、切换后刷新）；开发者模式开关；「清理安全规则」3 条不可关闭的编号规则 | [29](./screenshots/29-settings.png) |
+| 13 | 关于 | 版本卡 `Rust Yu v0.1.3`；三条承诺（安全优先 / 本机处理 / Windows x64）；技术栈 `Tauri v2 · Rust · React` | [30](./screenshots/30-about.png) |
+
+> 原第 9 项「证据与策略」点击后侧栏高亮、主区却回落成「已安装应用」，已于 2026-12-25 删除。修复前现象见 [90-defect-evidence-nav.png](./screenshots/90-defect-evidence-nav.png)，修复后侧栏见 [92-nav-after-evidence-removal.png](./screenshots/92-nav-after-evidence-removal.png)。
 
 ---
 
@@ -168,19 +171,19 @@ npm run dev:preview          # 关键：绑定 127.0.0.1:11000
 
 ### A. 功能性缺陷
 
-1. **「证据与策略」是死入口。** `navItems` 里有 `{ id: "evidence" }`（`App.tsx:974`），`NavKey` 类型也包含它（`App.tsx:111`），但渲染分支（`App.tsx:733-760`）没有 `activeNav === "evidence"`，于是 fallthrough 到默认的 `AppsStage`。现象：侧栏高亮「证据与策略」，主区却显示「已安装应用」——见 [90-defect-evidence-nav.png](./screenshots/90-defect-evidence-nav.png)。
+1. **（已修复）「证据与策略」曾是死入口。** 原先 `navItems` 里有 `{ id: "evidence" }`，`NavKey` 类型也包含它，但渲染分支没有 `activeNav === "evidence"`，于是 fallthrough 到默认的 `AppsStage`：侧栏高亮「证据与策略」，主区却显示「已安装应用」（见 [90-defect-evidence-nav.png](./screenshots/90-defect-evidence-nav.png)）。已从 `navItems` 与 `NavKey` 中删除该项，并同步移除 `app.message_039` 翻译键；`tests/softwareInformationArchitecture.test.mjs` 里的 `removes the ambiguous evidence-and-policy destination` 正是锁定这个决策的既有测试。实机复测：侧栏 13 项且无「证据与策略」，见 [92-nav-after-evidence-removal.png](./screenshots/92-nav-after-evidence-removal.png)。
 2. **反向不一致**：`activeNav === "inventory"` 有完整渲染分支（`App.tsx:745`，软件清单对比），但 `navItems` 里没有对应入口，只能从「工具箱」进。
 
 ### B. 信息架构
 
-3. 14 个平铺入口没有分组，且「清理/卸载」相关占了 6 个（系统清理、软件残留、备份与恢复、安装监控、证据与策略、卸载记录），语义互相重叠，用户难以判断该去哪。
+3. 13 个平铺入口没有分组，且「清理/卸载」相关占了 5 个（系统清理、软件残留、备份与恢复、安装监控、卸载记录），语义互相重叠，用户难以判断该去哪。
 4. 开发者模式开关会让侧栏**动态多出一项**，造成布局跳变。
 5. 「已安装应用」同时承担两种完全不同的任务：浏览管理（列表 + 详情栏）和卸载向导（近全屏流程），进入向导后侧栏整体禁用，无法中途去查别的页面。
 
 ### C. 视觉与布局
 
 6. 详情栏硬编码 `205px`，窗口取最小值 800px 时表格可用宽度不足 500px，`大小` 列被截断成 `38 ME…`，并出现横向滚动条（见 [01](./screenshots/01-installed-apps.png) 右上表头）。
-7. **侧栏在最小窗口尺寸下被裁切（已实测）。** 把窗口缩到 `tauri.conf.json` 声明的下限 800×600（DPI 200% → 物理 1600×1200）后，UI Automation 报出「关于」按钮位于 `y=1306`，而窗口高度只有 `1200`，即最后一项已落在可视区之外；`.app-frame` 是 `overflow: hidden`，所以「关于」被切掉且无法滚动到。原因：12 个一级项 × `40px` + 11 × `4px` 间距 ≈ `524px`，加底部 `设置/关于` 区块 ≈ `94px`，再加内边距 ≈ `644px`，已超过 `600px` 的最小高度。证据：[91-defect-sidebar-overflow.png](./screenshots/91-defect-sidebar-overflow.png)。
+7. **侧栏在最小窗口尺寸下被裁切（已实测，且删掉死入口后依然存在）。** 把窗口缩到 `tauri.conf.json` 声明的下限 800×600（DPI 200% → 物理 1600×1200），UI Automation 报出「关于」按钮 `y=1218`、`bottom=1298`，而窗口高度只有 `1200`；`.app-frame` 是 `overflow: hidden`，所以「关于」被切掉且无法滚动到。删除「证据与策略」后该按钮仅上移 88px（原 `y=1306`），仍超出视口——说明根因是侧栏总高超过最小窗口高度，不是某一个入口造成的。证据：[91-defect-sidebar-overflow.png](./screenshots/91-defect-sidebar-overflow.png)（修复前）。
 8. **每一行都挂一枚绿色「可分析」胶囊**，零信息量、纯噪声，还和真正的状态标签抢注意力。
 9. 四种语义共用同一套绿色：`可分析` / `已启用` / `状态良好` / `成功`。没有图例，也没有色彩区分。
 10. 「软件健康」首屏是空转圈（`正在读取程序、自启动和本机使用缓存…`）超过 10 秒，无骨架屏、无局部先出（[20](./screenshots/20-health.png)）。
@@ -210,7 +213,7 @@ npm run dev:preview          # 关键：绑定 127.0.0.1:11000
 
 **建议的结构性改造**（按收益排序）：
 
-1. 先补 `evidence` 页或直接删掉该入口——这是唯一一处「点了没反应」的硬缺陷。
+1. ~~先补 `evidence` 页或直接删掉该入口~~ —— 已按既定决策删除（见 §7 A.1）。下一步应处理 §7 C.7 的侧栏最小高度裁切。
 2. 抽出 4 个基元组件：`PageHeader`（图标+标题+副标题+右侧动作）、`StatCard`、`EmptyState`、`Banner(severity)`。现有 14 个页面有 12 个在重复实现它们。
 3. 侧栏收敛到 6-7 个一级项并分组，例如：`应用`（已安装/健康/自启动）、`清理`（系统清理/残留/粉碎）、`证据`（备份/安装监控/卸载记录/证据与策略）、`工具`（插件/工具箱），设置与关于固定底部。
 4. 详情栏从固定 205px 改为可拖拽或按断点切换为抽屉，并给表格做列优先级（窄屏先隐藏「最后使用时间」）。
@@ -245,6 +248,7 @@ screenshots/
 ├── 28-toolbox.png                   工具箱
 ├── 29-settings.png                  设置
 ├── 30-about.png                     关于
-├── 90-defect-evidence-nav.png       缺陷证据：证据与策略 → 渲染成已安装应用
-└── 91-defect-sidebar-overflow.png   缺陷证据：最小窗口 800×600 下「关于」被裁切
+├── 90-defect-evidence-nav.png       缺陷证据（修复前）：证据与策略 → 渲染成已安装应用
+├── 91-defect-sidebar-overflow.png   缺陷证据：最小窗口 800×600 下「关于」被裁切
+└── 92-nav-after-evidence-removal.png 修复后：侧栏 13 项，已无「证据与策略」
 ```
