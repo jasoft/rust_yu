@@ -759,127 +759,134 @@ export default function App() {
             <SettingsPage developerModeEnabled={developerModeEnabled} onDeveloperModeChange={changeDeveloperMode} />
           ) : activeNav === "about" ? (
             <AboutPage />
-          ) : stage === "apps" || !workflowProgram ? (
-            <AppsStage
-              programs={filteredPrograms}
-              selected={selectedProgram}
-              selectedId={selectedProgram?.id ?? ""}
-              loading={loading}
-              metadataLoading={metadataLoading}
-              error={error}
-              query={query}
-              sourceFilter={sourceFilter}
-              sourceCounts={sourceCounts}
-              onQuery={handleSearch}
-              onSourceFilter={setSourceFilter}
-              onSelect={setSelectedId}
-              onUninstall={() => {
-                if (!selectedProgram) return;
-                // 失效安装不能进入标准卸载流程：弹窗警告后转按名称分析残留。
-                if (selectedProgram.source && !hasUsableUninstallCommand(selectedProgram.source)) {
-                  setBrokenDialogProgram(selectedProgram);
-                  return;
-                }
-                setStage("confirm");
-              }}
-              onScan={handleManualScan}
-              canDeepAnalyze={hasExplicitInstallLocation(selectedProgram)}
-              onDetails={() => setDetailsOpen(true)}
-              onForceUninstall={() => { resetForce(); setForceOpen(true); }}
-              batchSelectedIds={batchSelectedIds}
-              batchActive={batchActive}
-              onToggleBatch={toggleBatchSelection}
-              onOpenBatch={openBatchUninstall}
-              onClearBatch={() => setBatchSelectedIds(new Set())}
-              onRefresh={() => isTauriRuntime() && void reloadPrograms({ refresh: true })}
-            />
-          ) : activeAnalysisStage ? (
-            <AnalysisWorkflowFrame stage={activeAnalysisStage} program={workflowProgram}>
-              {activeAnalysisStage === "analysis-scan" ? (
-                <AnalysisScanStage
-                  program={workflowProgram}
-                  traces={traces}
-                  coverage={scannedCoverage}
-                  logs={logs}
-                  status={scanStatus}
-                  error={error}
-                  onExit={exitAnalysisFlow}
-                  onContinue={continueAnalysis}
-                />
-              ) : activeAnalysisStage === "analysis-review" ? (
-                <AnalysisReviewStage
-                  programName={workflowProgram.name}
-                  traces={traces}
-                  selectedIds={selectedTraceIds}
-                  cleanupPending={cleanupPending}
-                  error={skipCleanupFailure ?? error}
-                  onToggle={(id) => setSelectedTraceIds((current) => {
-                    const next = new Set(current);
-                    if (next.has(id)) next.delete(id); else next.add(id);
-                    return next;
-                  })}
-                  onSelectRecommended={() => setSelectedTraceIds(selectRecommendedIds(traces))}
-                  onClearSelection={() => setSelectedTraceIds(new Set())}
-                  onRescan={handleManualScan}
-                  onExit={exitAnalysisFlow}
-                  onSkip={() => skipAnalysisCleanup()}
-                  onClean={() => setCleanConfirm(true)}
-                  confirmOpen={cleanConfirm}
-                  onConfirmClose={() => setCleanConfirm(false)}
-                  onConfirm={() => void cleanSelected()}
-                />
-              ) : (
-                <AnalysisCompleteStage
-                  programName={workflowProgram.name}
-                  results={cleanResults}
-                  traces={traces}
-                  logs={logs}
-                  onDone={exitAnalysisFlow}
-                />
-              )}
-            </AnalysisWorkflowFrame>
-          ) : activeUninstallStage ? (
-            <UninstallWorkflowFrame stage={activeUninstallStage} program={workflowProgram} hasResidues={traces.length > 0}>
-            {activeUninstallStage === "confirm" ? <ConfirmStage
-              program={workflowProgram}
-              onCancel={exitUninstallFlow}
-              onStart={startUninstall}
-            /> : activeUninstallStage === "scan" ? (
-            <ScanStage program={workflowProgram} traces={traces} coverage={[]} logs={logs} status={scanStatus} skipUninstaller={false} error={uninstallFailure} cancelling={uninstallCancelling} onCancel={() => void cancelResidueScan()} onExit={exitUninstallFlow} onContinue={continueWorkflow} />
-          ) : activeUninstallStage === "review" ? (
-            <ReviewStage
-              traces={traces}
-              selectedIds={selectedTraceIds}
-              cleanupPending={cleanupPending}
-              error={skipCleanupFailure ?? uninstallFailure}
-              onToggle={(id) => setSelectedTraceIds((current) => {
-                const next = new Set(current);
-                if (next.has(id)) next.delete(id); else next.add(id);
-                return next;
-              })}
-              onSelectRecommended={() => setSelectedTraceIds(selectRecommendedIds(traces))}
-              onClearSelection={() => setSelectedTraceIds(new Set())}
-              allowCancel={!uninstallJob}
-              onCancel={exitUninstallFlow}
-              onSkip={() => void skipCleanup()}
-              onRescan={handleManualScan}
-              onClean={() => setCleanConfirm(true)}
-              confirmOpen={cleanConfirm}
-              onConfirmClose={() => setCleanConfirm(false)}
-              onConfirm={() => void cleanSelected()}
-            />
           ) : (
-            <CompleteStage
-              program={workflowProgram}
-              results={cleanResults}
-              traces={traces}
-              job={uninstallJob}
-              logs={logs}
-              onDone={exitUninstallFlow}
-            />
+            <>
+              {/* 应用列表在向导打开期间必须保持挂载：
+                  1) 向导是模式框，背景要留在原处被压暗模糊，而不是换成一块白底；
+                  2) 列表不重新挂载，返回时滚动位置自然保留，不会跳回顶部；
+                  3) 它只是背景，不能被流程内的 error 清空成空表。 */}
+              <AppsStage
+                programs={filteredPrograms}
+                selected={selectedProgram}
+                selectedId={selectedProgram?.id ?? ""}
+                loading={loading}
+                metadataLoading={metadataLoading}
+                error={stage === "apps" ? error : null}
+                query={query}
+                sourceFilter={sourceFilter}
+                sourceCounts={sourceCounts}
+                onQuery={handleSearch}
+                onSourceFilter={setSourceFilter}
+                onSelect={setSelectedId}
+                onUninstall={() => {
+                  if (!selectedProgram) return;
+                  // 失效安装不能进入标准卸载流程：弹窗警告后转按名称分析残留。
+                  if (selectedProgram.source && !hasUsableUninstallCommand(selectedProgram.source)) {
+                    setBrokenDialogProgram(selectedProgram);
+                    return;
+                  }
+                  setStage("confirm");
+                }}
+                onScan={handleManualScan}
+                canDeepAnalyze={hasExplicitInstallLocation(selectedProgram)}
+                onDetails={() => setDetailsOpen(true)}
+                onForceUninstall={() => { resetForce(); setForceOpen(true); }}
+                batchSelectedIds={batchSelectedIds}
+                batchActive={batchActive}
+                onToggleBatch={toggleBatchSelection}
+                onOpenBatch={openBatchUninstall}
+                onClearBatch={() => setBatchSelectedIds(new Set())}
+                onRefresh={() => isTauriRuntime() && void reloadPrograms({ refresh: true })}
+              />
+              {stage === "apps" || !workflowProgram ? null : activeAnalysisStage ? (
+                <AnalysisWorkflowFrame stage={activeAnalysisStage} program={workflowProgram}>
+                  {activeAnalysisStage === "analysis-scan" ? (
+                    <AnalysisScanStage
+                      program={workflowProgram}
+                      traces={traces}
+                      coverage={scannedCoverage}
+                      logs={logs}
+                      status={scanStatus}
+                      error={error}
+                      onExit={exitAnalysisFlow}
+                      onContinue={continueAnalysis}
+                    />
+                  ) : activeAnalysisStage === "analysis-review" ? (
+                    <AnalysisReviewStage
+                      programName={workflowProgram.name}
+                      traces={traces}
+                      selectedIds={selectedTraceIds}
+                      cleanupPending={cleanupPending}
+                      error={skipCleanupFailure ?? error}
+                      onToggle={(id) => setSelectedTraceIds((current) => {
+                        const next = new Set(current);
+                        if (next.has(id)) next.delete(id); else next.add(id);
+                        return next;
+                      })}
+                      onSelectRecommended={() => setSelectedTraceIds(selectRecommendedIds(traces))}
+                      onClearSelection={() => setSelectedTraceIds(new Set())}
+                      onRescan={handleManualScan}
+                      onExit={exitAnalysisFlow}
+                      onSkip={() => skipAnalysisCleanup()}
+                      onClean={() => setCleanConfirm(true)}
+                      confirmOpen={cleanConfirm}
+                      onConfirmClose={() => setCleanConfirm(false)}
+                      onConfirm={() => void cleanSelected()}
+                    />
+                  ) : (
+                    <AnalysisCompleteStage
+                      programName={workflowProgram.name}
+                      results={cleanResults}
+                      traces={traces}
+                      logs={logs}
+                      onDone={exitAnalysisFlow}
+                    />
+                  )}
+                </AnalysisWorkflowFrame>
+              ) : activeUninstallStage ? (
+                <UninstallWorkflowFrame stage={activeUninstallStage} program={workflowProgram} hasResidues={traces.length > 0}>
+                  {activeUninstallStage === "confirm" ? <ConfirmStage
+                    program={workflowProgram}
+                    onCancel={exitUninstallFlow}
+                    onStart={startUninstall}
+                  /> : activeUninstallStage === "scan" ? (
+                    <ScanStage program={workflowProgram} traces={traces} coverage={[]} logs={logs} status={scanStatus} skipUninstaller={false} error={uninstallFailure} cancelling={uninstallCancelling} onCancel={() => void cancelResidueScan()} onExit={exitUninstallFlow} onContinue={continueWorkflow} />
+                  ) : activeUninstallStage === "review" ? (
+                    <ReviewStage
+                      traces={traces}
+                      selectedIds={selectedTraceIds}
+                      cleanupPending={cleanupPending}
+                      error={skipCleanupFailure ?? uninstallFailure}
+                      onToggle={(id) => setSelectedTraceIds((current) => {
+                        const next = new Set(current);
+                        if (next.has(id)) next.delete(id); else next.add(id);
+                        return next;
+                      })}
+                      onSelectRecommended={() => setSelectedTraceIds(selectRecommendedIds(traces))}
+                      onClearSelection={() => setSelectedTraceIds(new Set())}
+                      allowCancel={!uninstallJob}
+                      onCancel={exitUninstallFlow}
+                      onSkip={() => void skipCleanup()}
+                      onRescan={handleManualScan}
+                      onClean={() => setCleanConfirm(true)}
+                      confirmOpen={cleanConfirm}
+                      onConfirmClose={() => setCleanConfirm(false)}
+                      onConfirm={() => void cleanSelected()}
+                    />
+                  ) : (
+                    <CompleteStage
+                      program={workflowProgram}
+                      results={cleanResults}
+                      traces={traces}
+                      job={uninstallJob}
+                      logs={logs}
+                      onDone={exitUninstallFlow}
+                    />
+                  )}
+                </UninstallWorkflowFrame>
+              ) : null}
+            </>
           )}
-            </UninstallWorkflowFrame>
-          ) : null}
         </main>
       </div>
       {detailsOpen && selectedProgram && <ProgramInfoModal program={selectedProgram} onClose={() => setDetailsOpen(false)} />}

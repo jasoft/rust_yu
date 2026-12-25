@@ -58,10 +58,49 @@ pub fn is_broken_installation(program: &InstalledProgram) -> bool {
     has_explicit_reference && !has_valid_reference
 }
 
-fn assess_uninstaller_reference(command: &str) -> Option<bool> {
+/// 卸载完成后的主体判定：卸载命令指向的卸载器可执行文件是否已从磁盘消失。
+///
+/// 不能用安装目录是否存在来判断卸载结果：实测 Choice 8.6 的 `uninst.exe` 只删除
+/// 自身与 `Choice.exe`，`C:\Eastmoney\Choice` 里的 `config` 目录仍然保留。
+/// 也不能用 DisplayIcon 判断：它可能是图标缓存文件（.png/.ico），缓存命中会让
+/// “主体已删除”永远判不出来。因此这里只认卸载命令里的可执行文件：
+/// - 至少有一个可验证的卸载器路径，且全部不存在 → 卸载器已自删，主体已被移除；
+/// - 还有任何一个存在 → 卸载尚未完成，必须继续等待；
+/// - 没有可验证路径（msiexec、裸命令）→ 返回 false，继续依赖 ARP 条目判定。
+pub fn program_executables_missing(program: &InstalledProgram) -> bool {
+    let mut inspected = 0usize;
+    let mut any_present = false;
+
+    for command in [
+        program.uninstall_string.as_deref(),
+        program.quiet_uninstall_string.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let Some(path) = uninstaller_executable_path(command) else {
+            continue;
+        };
+        // 未加引号且路径含空格时，命令行拆分只能拿到 `C:\Program` 这一段：
+        // 它既不是文件也不是真正的卸载器，必须跳过，否则会在卸载器仍存在时
+        // 误判“主体已删除”，把进行中的卸载当成成功。
+        if !path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+        {
+            continue;
+        }
+        inspected += 1;
+        any_present |= path.is_file();
+    }
+
+    inspected > 0 && !any_present
+}
+
+/// 从卸载命令里取出卸载器可执行文件路径；无法可靠解析时返回 None。
+fn uninstaller_executable_path(command: &str) -> Option<PathBuf> {
     let (executable, _) = split_command_for_spawn(command).ok()?;
     let executable = expand_windows_environment_variables(executable.trim());
-    let path = Path::new(&executable);
 
     // 裸的系统卸载器名称（例如 MsiExec.exe）不能证明应用本体是否存在，
     // 因此不把它作为“有效引用”或“失效引用”参与判断。
@@ -69,7 +108,11 @@ fn assess_uninstaller_reference(command: &str) -> Option<bool> {
         return None;
     }
 
-    Some(path.is_file())
+    Some(PathBuf::from(executable))
+}
+
+fn assess_uninstaller_reference(command: &str) -> Option<bool> {
+    Some(uninstaller_executable_path(command)?.is_file())
 }
 
 fn parse_icon_reference(raw: &str) -> Option<PathBuf> {
@@ -294,8 +337,7 @@ mod tests {
     #[test]
     fn broken_registry_entry_has_no_existing_file_reference() {
         let mut program = InstalledProgram::new("Choice".to_string(), InstallSource::Registry);
-        program.uninstall_string =
-            Some(r#"C:\Eastmoney\ChoiceNonExistent\uninst.exe"#.to_string());
+        program.uninstall_string = Some(r#"C:\Eastmoney\ChoiceNonExistent\uninst.exe"#.to_string());
         program.icon_path = Some(r#"C:\Eastmoney\ChoiceNonExistent\Choice.exe"#.to_string());
 
         assert!(is_broken_installation(&program));

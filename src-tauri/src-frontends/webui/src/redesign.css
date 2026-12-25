@@ -367,7 +367,6 @@ button.health-stat.active { border-color: var(--blue); box-shadow: 0 0 0 1px rgb
 /* ---- 窄窗口：先收窄检查器，再隐藏低优先列 ---- */
 @media (max-width: 1100px) {
   .apps-layout { grid-template-columns: minmax(0, 1fr) 214px; }
-  .confirm-columns { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 900px) {
   .sidebar { width: 160px; flex: 0 0 160px; }
@@ -377,39 +376,111 @@ button.health-stat.active { border-color: var(--blue); box-shadow: 0 0 0 1px rgb
   .page { padding: 12px 14px; }
 }
 
-/* ---- 卸载 / 分析向导：按原型改成覆盖整个应用窗口的居中浮层卡片 ----
-   原型把向导做成 max-w 840px 的浮层并模糊背景；原来的整页实现看起来只是「换了个页面」，
-   所以这里必须让 .uninstall-workflow 脱离工作区、盖住侧栏，才能和原型一致。 */
+/* ---- 卸载 / 分析向导：固定尺寸的居中模式框 ----
+   三条硬约束都踩过坑：
+   1) 必须是模式框：背景（已安装列表）保留并被压暗、模糊。之前把 .workspace 改成
+      inset 18px 的白卡片，窗口最大化后背景整块消失，看起来像换了个页面；
+   2) 窗口最大化时也要真正垂直居中。原来第二行用 minmax(0, 1fr)，这一行会吃掉
+      剩余高度，align-content: center 失效，卡片被顶到最上面；两行都用 auto 才行；
+   3) 固定尺寸、内部不许出现整页滚动条（见下面的阶段布局压缩规则）。 */
 .uninstall-workflow {
   position: fixed; inset: 0; z-index: 40;
-  height: auto; min-height: 0; padding: 20px;
-  display: grid; grid-template-rows: auto minmax(0, 1fr);
-  justify-items: center; align-content: center; gap: 0;
-  background: rgba(23, 33, 43, .32);
-  backdrop-filter: blur(3px);
+  height: auto; min-height: 0; padding: 24px;
+  display: grid; grid-template-rows: auto auto;
+  /* safe center：窗口小于卡片时退回从顶部开始，避免居中把卡片顶部裁掉。 */
+  justify-items: center; align-content: safe center; gap: 0;
+  overflow: auto;
+  background: rgba(15, 24, 34, .46);
+  backdrop-filter: blur(6px) saturate(90%);
 }
 .uninstall-workflow > .workflow-header {
-  width: min(860px, 100%);
-  padding: 14px 20px 12px;
+  width: min(880px, 100%);
+  padding: 13px 20px 11px;
   border: 1px solid #cfd9e3; border-bottom: 0;
   border-radius: 12px 12px 0 0;
   background: #fff;
 }
 .uninstall-workflow > .workflow-stage-panel {
-  width: min(860px, 100%);
-  height: min(540px, calc(100vh - 200px));
+  width: min(880px, 100%);
+  height: min(600px, calc(100vh - 170px));
   min-height: 0;
   border: 1px solid #cfd9e3; border-top: 0;
   border-radius: 0 0 12px 12px;
   background: #fff;
-  box-shadow: 0 24px 70px rgba(26, 43, 58, .22);
+  box-shadow: 0 24px 70px rgba(15, 28, 42, .32);
   overflow: hidden;
 }
-.uninstall-workflow .workflow-stage-panel > .page { padding: 16px 18px 14px; }
+.uninstall-workflow .workflow-stage-panel > .page { padding: 14px 18px 10px; }
 /* 卡片头部已经写明「卸载向导 · 正在处理 X」与当前阶段，阶段内不再重复页头。 */
 .uninstall-workflow .workflow-stage-panel > .page > .section-header { display: none; }
 .uninstall-workflow .focused-page,
 .uninstall-workflow .scan-page,
 .uninstall-workflow .review-page,
-.uninstall-workflow .complete-page { padding: 16px 18px 14px; }
+.uninstall-workflow .complete-page { padding: 14px 18px 10px; }
 .uninstall-workflow .confirm-card { width: 100%; min-height: 0; margin-top: 0; }
+/* 模式框宽度固定约 880px，与视口断点无关：窄窗口下也必须保持双栏。
+   之前沿用页面级的 @media (max-width: 1100px) 单栏规则，1000×700 默认窗口下
+   两栏会竖着堆成 670px，超出固定高度被裁切。 */
+/* 800×600 是允许的最小窗口，固定高度只剩 429px；逐项压缩后必须仍然塞得下，
+   否则卡片底部按钮会被裁掉（外层禁止滚动）。 */
+.uninstall-workflow .confirm-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.uninstall-workflow .confirm-card { padding: 12px; }
+.uninstall-workflow .confirm-column { gap: 6px; }
+.uninstall-workflow .confirm-program { padding: 8px 10px; }
+.uninstall-workflow .warning-banner { padding: 8px 10px; }
+.uninstall-workflow .workflow-guarantees { margin-top: 0; }
+.uninstall-workflow .workflow-guarantees > div { min-height: 34px; padding: 5px 9px; }
+.uninstall-workflow .risk-list { padding: 8px 10px; }
+.uninstall-workflow .risk-row { padding: 4px 0; }
+.uninstall-workflow .confirm-autonote { padding: 7px 9px; }
+.uninstall-workflow .confirm-card .dialog-actions { margin-top: 8px; padding-top: 8px; }
+
+/* ---- 阶段 2：扫描进度改成两列紧凑网格（卸载器整行 + 4 个区域两两并排） ----
+   原来右栏 5 行竖排（每行 61~66px）把固定高度的模式框顶出垂直滚动条。 */
+.uninstall-workflow .scan-scroll-content { gap: 8px; padding: 0 0 2px; }
+.uninstall-workflow .scan-main {
+  grid-template-columns: 176px minmax(0, 1fr);
+  gap: 14px; padding: 2px 0 0; align-items: start;
+}
+/* 雷达必须是正圆：只给宽高、不锁纵横比时，flex/grid 回收空间会把圆形拉成椭圆。 */
+.uninstall-workflow .scan-main .radar { width: 104px; height: 104px; flex: 0 0 auto; aspect-ratio: 1 / 1; }
+.uninstall-workflow .radar-center strong { min-height: 26px; font-size: 21px; }
+.uninstall-workflow .scan-mini-stats > div { padding: 5px 6px; }
+.uninstall-workflow .scan-locations {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start; gap: 7px;
+}
+.uninstall-workflow .scan-locations h3 { grid-column: 1 / -1; margin: 0; }
+.uninstall-workflow .uninstaller-row {
+  grid-column: 1 / -1; min-height: 50px; margin-bottom: 0;
+  grid-template-columns: 24px minmax(0, 1fr) 62px 26px; padding: 6px 9px;
+}
+.uninstall-workflow .scan-location {
+  min-height: 46px; margin-bottom: 0;
+  grid-template-columns: 22px minmax(0, 1fr) auto; padding: 5px 9px;
+}
+/* 两列后每格只有约 300px，状态列和说明行会把标题挤成省略号；只保留标题/路径/数量。 */
+.uninstall-workflow .scan-location em,
+.uninstall-workflow .scan-location small { display: none; }
+/* 日志吃掉剩余高度：固定 106px 在 1000×700 以上会留下近 200px 空白，看起来像没排完。
+   它是 flex 子项 + 内部滚动，拉高不会产生外层滚动条。 */
+.uninstall-workflow .scan-live-log { height: auto; flex: 1 1 auto; min-height: 92px; margin-top: 0; }
+/* index.css 的基础层用 `.scan-live-log > div:last-child` 把日志正文卡在 84px，
+   它的特异性高于 `.scan-log-body`；面板拉高后下半截会留白。这里用更高特异性解除上限。 */
+.uninstall-workflow .scan-live-log > .scan-log-body { max-height: none; }
+
+/* ---- 阶段 3：复核页面收紧间距，滚动只发生在残留表格内部 ---- */
+.uninstall-workflow .review-banner { margin-top: 6px; padding: 6px 10px; }
+.uninstall-workflow .review-filter-bar { margin-top: 8px; }
+.uninstall-workflow .review-page .trace-table { margin-top: 8px; }
+.uninstall-workflow .review-footer { height: 48px; }
+
+/* ---- 阶段 4：结果页同样必须塞进固定高度，报告面板改为可压缩 ---- */
+.uninstall-workflow .success-heading { min-height: 82px; gap: 16px; padding: 4px 6px; }
+.uninstall-workflow .success-heading > span { width: 52px; height: 52px; border-width: 4px; box-shadow: 0 0 0 5px rgba(41, 170, 80, .08); }
+.uninstall-workflow .success-heading h2 { font-size: 17px; }
+.uninstall-workflow .summary-grid { padding: 6px 0; }
+.uninstall-workflow .report-panel { min-height: 0; margin-top: 8px; }
+.uninstall-workflow .report-category-grid { min-height: 58px; padding: 6px 10px 2px; }
+.uninstall-workflow .report-log { height: 70px; }
+.uninstall-workflow .complete-actions { height: 44px; }

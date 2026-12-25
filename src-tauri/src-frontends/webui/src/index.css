@@ -160,7 +160,9 @@ img.app-icon.large.store-icon { padding: 9px; }
 .review-footer { height: 58px; display: flex; align-items: center; justify-content: space-between; }.review-footer > span { color: #65727e; font-size: 14px; }.review-footer > span strong { color: var(--blue); font-size: 16px; }.review-footer > div, .review-header-actions { display: flex; gap: 10px; }
 .review-cleaning-banner { min-height: 50px; margin: 8px 0; padding: 9px 12px; display: flex; align-items: center; gap: 10px; border: 1px solid #9acbf5; border-radius: 7px; color: var(--blue); background: #f2f8fe; }.review-cleaning-banner > div { display: flex; flex-direction: column; }.review-cleaning-banner strong { color: #315166; font-size: 13px; }.review-cleaning-banner span { margin-top: 3px; color: #718492; font-size: 12px; }.review-page.is-cleaning .trace-table { pointer-events: none; opacity: .72; }
 .modal-backdrop { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; background: rgba(34,47,58,.26); backdrop-filter: blur(2px); }.safety-modal { width: 390px; padding: 22px; border: 1px solid #cfd9e2; border-radius: 12px; background: white; box-shadow: 0 24px 70px rgba(26,43,58,.22); text-align: center; }.modal-icon { width: 48px; height: 48px; margin: 0 auto 12px; display: grid; place-items: center; border-radius: 50%; color: #b87500; background: #fff4d6; }.safety-modal h2 { margin: 0; font-size: 18px; }.safety-modal p { margin: 9px 0 20px; color: var(--muted); font-size: 14px; line-height: 1.55; }.safety-modal > div { display: flex; justify-content: center; gap: 9px; }
-.workflow-modal-active::before { content: ""; position: fixed; inset: 0; z-index: 24; background: rgba(32, 45, 56, .32); backdrop-filter: blur(3px); }.workflow-modal-active .workspace { position: fixed; z-index: 25; inset: 18px; width: auto; min-width: 0; overflow: hidden; border: 1px solid #cbd6df; border-radius: 14px; background: var(--surface); box-shadow: 0 28px 90px rgba(20, 36, 50, .28); }.workflow-modal-active .sidebar { pointer-events: none; user-select: none; }.workflow-modal-active .modal-backdrop { z-index: 30; }.scan-cancel-button { display: inline-flex; align-items: center; gap: 6px; }
+/* 模式框只负责“压暗 + 模糊”背景，绝不能再把 .workspace 变成一块 inset 18px 的白卡片：
+   那样背景会整块消失，用户看不出这是盖在列表上的模式框。 */
+.workflow-modal-active .sidebar { pointer-events: none; user-select: none; }.workflow-modal-active .modal-backdrop { z-index: 60; }.scan-cancel-button { display: inline-flex; align-items: center; gap: 6px; }
 .uninstall-workflow { display: flex; flex-direction: column; padding: 0; background: #f7f9fb; }
 .workflow-header { flex: 0 0 auto; padding: 14px 22px 12px; border-bottom: 1px solid var(--border); background: rgba(255,255,255,.94); }
 .workflow-heading { display: flex; align-items: center; gap: 10px; }
@@ -180,7 +182,8 @@ img.app-icon.large.store-icon { padding: 9px; }
 .workflow-steps li.current > span { border-color: #1688d4; color: #fff; background: #1688d4; box-shadow: 0 0 0 3px rgba(22,136,212,.12); }
 .workflow-stage-panel { min-height: 0; flex: 1; overflow: hidden; }
 .analysis-workflow > .workflow-header .workflow-heading > span:first-child { color: var(--blue); }
-.workflow-stage-panel > .page { height: 100%; overflow: auto; }
+/* 向导是固定尺寸模式框，阶段内容不许撑出外层滚动条；需要滚动的区域自己负责。 */
+.workflow-stage-panel > .page { height: 100%; min-height: 0; overflow: hidden; }
 .workflow-stage-panel > .scan-page { display: flex; flex-direction: column; overflow: hidden; }
 .scan-scroll-content { min-height: 0; flex: 1; overflow: auto; padding: 0 2px 8px; }
 .scan-page > .page-footnote { flex: 0 0 auto; padding-top: 8px; border-top: 1px solid var(--border-soft); background: #f7f9fb; }
