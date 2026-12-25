@@ -7,6 +7,7 @@
     "core:default",
     "core:event:default",
     "dialog:allow-open",
+    "window-state:default",
     "allow-list-cleanup-policy-profiles",
     "allow-plan-program-hibernation",
     "allow-apply-program-hibernation",
@@ -68,6 +69,8 @@
     "allow-apply-startup-action",
     "allow-rollback-startup-action",
     "allow-plan-add-startup-item",
-    "allow-add-startup-item"
+    "allow-add-startup-item",
+    "allow-list-developer-fixtures",
+    "allow-install-developer-fixtures"
   ]
 }

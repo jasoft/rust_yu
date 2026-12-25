@@ -171,6 +171,10 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        // 官方插件负责窗口位置/尺寸持久化；自写插件只补“退出时是否最小化”这一位，
+        // 两者职责不重叠，必须同时注册，否则窗口状态一个都不会恢复。
+        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(window_state::plugin())
         .manage(state::UninstallCoordinator::new())
         .manage(DeveloperFixtureInstaller::default())
         .setup(|app| {
@@ -241,6 +245,8 @@ pub fn run() {
             rollback_startup_action,
             plan_add_startup_item,
             add_startup_item,
+            list_developer_fixtures,
+            install_developer_fixtures,
         ])
         .run(tauri::generate_context!())
         .expect("启动 Tauri 应用时出错");

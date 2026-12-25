@@ -44,6 +44,9 @@ fn main() {
         "clean_cleaner_entries",
         "plan_file_shred",
         "execute_file_shred",
+        "plan_force_uninstall",
+        "clean_force_uninstall",
+        "search_force_uninstall_candidates",
         "plan_uninstall",
         "execute_uninstall",
         "clean_uninstall_residues",
@@ -63,6 +66,8 @@ fn main() {
         "rollback_startup_action",
         "plan_add_startup_item",
         "add_startup_item",
+        "list_developer_fixtures",
+        "install_developer_fixtures",
     ];
     // GUI 本身必须在管理员令牌下运行；Windows 会在进入 Rust main 之前根据
     // requestedExecutionLevel=requireAdministrator 请求 UAC，拒绝时不会创建 WebView。
