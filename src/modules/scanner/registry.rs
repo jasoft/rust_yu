@@ -1,4 +1,4 @@
-use super::filesystem::safe_install_location;
+use super::filesystem::safe_install_location_path;
 use super::models::{ConfidenceReason, Trace, TraceType};
 use super::scope::ScanIdentity;
 use crate::modules::common::error::UninstallerError;
@@ -91,20 +91,39 @@ pub fn scan_registry_traces_report_for_program(
             );
         }
     }
+    // 补充扫描非受保护的普通 SOFTWARE 厂商键（如 GenericToolsCo\SharedHelper），
+    // 捕获“键名与显示名不同、但值数据明确引用安装目录”的遗留配置。
+    for (hkey, base_path) in [
+        (HKEY_CURRENT_USER, r"SOFTWARE"),
+        (HKEY_LOCAL_MACHINE, r"SOFTWARE"),
+        (HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node"),
+    ] {
+        let mut visited = 0usize;
+        scan_vendor_reference_values(
+            hkey,
+            base_path,
+            &roots,
+            &identity,
+            &mut traces,
+            0,
+            3,
+            &mut visited,
+        );
+    }
     Ok(RegistryScanReport { traces, truncated })
 }
 
 fn reference_roots(program: &InstalledProgram) -> Vec<String> {
     let mut candidates = Vec::new();
     if let Some(location) = program.install_location.as_deref() {
-        if let Some(path) = safe_install_location(location) {
+        if let Some(path) = safe_install_location_path(location) {
             candidates.push(path.to_string_lossy().into_owned());
         }
     }
     if let Some(command) = program.preferred_uninstall_string() {
         if let Ok((executable, _)) = split_command_for_spawn(command) {
             if let Some(parent) = Path::new(&executable).parent() {
-                if let Some(path) = safe_install_location(&parent.to_string_lossy()) {
+                if let Some(path) = safe_install_location_path(&parent.to_string_lossy()) {
                     candidates.push(path.to_string_lossy().into_owned());
                 }
             }
@@ -113,6 +132,93 @@ fn reference_roots(program: &InstalledProgram) -> Vec<String> {
     candidates.sort_by_key(|value| std::cmp::Reverse(value.len()));
     candidates.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
     candidates
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_vendor_reference_values(
+    hkey: winreg::HKEY,
+    path: &str,
+    roots: &[String],
+    identity: &ScanIdentity,
+    traces: &mut Vec<Trace>,
+    depth: u32,
+    max_depth: u32,
+    visited: &mut usize,
+) {
+    const MAX_VENDOR_REFERENCE_KEYS_PER_ROOT: usize = 15_000;
+    if depth > max_depth || *visited >= MAX_VENDOR_REFERENCE_KEYS_PER_ROOT {
+        return;
+    }
+    // 跳过所有受保护的系统/共享分支（含 Classes/Microsoft\Windows/Run），
+    // 并跳过 Uninstall 分支（已由 scan_uninstall_keys 精确处理）和顶级 WOW6432Node（单独入口扫描）。
+    if is_protected_registry_path(hkey, path) {
+        return;
+    }
+    let lower = path.to_ascii_lowercase();
+    if lower.contains(r"\uninstall")
+        || (depth == 1 && lower.ends_with(r"\wow6432node"))
+    {
+        return;
+    }
+    let Ok(key) = RegKey::predef(hkey).open_subkey(path) else {
+        return;
+    };
+    *visited += 1;
+
+    if depth >= 1 {
+        for result in key.enum_values() {
+            let Ok((value_name, raw)) = result else {
+                continue;
+            };
+            if value_name.is_empty() || value_name.contains('\\') {
+                continue;
+            }
+            let value = format_registry_value(&raw);
+            let Some(related_root) = roots.iter().find(|root| {
+                crate::modules::system_integration::command_references_related_path(&value, root)
+            }) else {
+                continue;
+            };
+            let preview = if value.chars().count() > 240 {
+                format!("{}…", value.chars().take(240).collect::<String>())
+            } else {
+                value
+            };
+            let mut trace = Trace::new(
+                identity.display_name().to_string(),
+                TraceType::RegistryValue,
+                format!("{}\\{}\\{}", format_hkey(hkey), path, value_name),
+            )
+            .with_description(format!(
+                "注册表值明确引用安装目录: {value_name} [{:?}] = {preview}",
+                raw.vtype
+            ))
+            .with_size(raw.bytes.len() as u64)
+            .with_confidence_evidence(90, ConfidenceReason::RegistryValueReferencesInstallLocation)
+            .with_related_path(related_root.clone());
+            trace.is_critical = false;
+            traces.push(trace);
+        }
+    }
+
+    if depth == max_depth {
+        return;
+    }
+    for name in key.enum_keys().filter_map(Result::ok) {
+        if *visited >= MAX_VENDOR_REFERENCE_KEYS_PER_ROOT {
+            return;
+        }
+        scan_vendor_reference_values(
+            hkey,
+            &format!("{path}\\{name}"),
+            roots,
+            identity,
+            traces,
+            depth + 1,
+            max_depth,
+            visited,
+        );
+    }
 }
 
 fn scan_exact_class_roots(identity: &ScanIdentity, roots: &[String], traces: &mut Vec<Trace>) {
@@ -374,14 +480,20 @@ fn scan_registry_reference_values(
         .with_size(raw.bytes.len() as u64)
         .with_confidence_evidence(90, ConfidenceReason::RegistryValueReferencesInstallLocation)
         .with_related_path(related_root.clone());
-        // Classes、机器级 App Paths、防火墙规则和默认值都属于共享契约；
-        // 深度分析可以展示，但通用残留清理不得直接修改。
+        // Classes、SharedDLLs、Installer\Folders 及非标准值名引用仍属于共享契约，
+        // 默认标记受保护。若该值位于 cleaner::safety 的“共享应用值容器”白名单内
+        // （App Paths / FirewallRules / Environment / Run / RunOnce / MuiCache），
+        // 且通过同一份归属重校验函数验证（键本体保留、只做值级备份删除），
+        // 则与后端清理/备份闸门保持一致，解除受保护标记允许用户勾选清理。
         trace.is_critical = protected || value_name.is_empty() || matched_value_name;
-        // MuiCache 的值名就是可执行文件完整路径，FriendlyAppName /
-        // ApplicationCompany 是每应用的显示名缓存；值已明确引用该程序自身的
-        // 安装根，属于应用私有残留而不是共享契约，应当允许用户勾选清理，
-        // 否则失效安装的这类残留永远无法从列表中移除。
-        if is_mui_cache_path(path) && !value_name.is_empty() {
+        let is_mui_cache = is_mui_cache_path(path) && !value_name.is_empty();
+        let is_standard_shared_value = (!matched_value_name || is_mui_cache)
+            && crate::modules::cleaner::safety::is_shared_application_value_container(&trace);
+        if is_mui_cache
+            || (is_standard_shared_value
+                && crate::modules::cleaner::safety::revalidate_shared_value_ownership(&trace)
+                    .is_ok())
+        {
             trace.is_critical = false;
         }
         traces.push(trace);
@@ -807,6 +919,76 @@ mod tests {
         assert_eq!(traces.len(), 1);
         assert!(traces[0].is_critical);
         let _ = root.delete_subkey_all(path);
+    }
+
+    #[test]
+    fn shared_application_value_in_app_paths_subkey_is_selectable_when_owned() {
+        let root = RegKey::predef(HKEY_CURRENT_USER);
+        let path = format!(
+            r"Software\RustYuTest\{}\Microsoft\Windows\CurrentVersion\App Paths\DemoApp.exe",
+            uuid::Uuid::new_v4()
+        );
+        let (key, _) = root
+            .create_subkey(&path)
+            .unwrap_or_else(|error| panic!("create app paths subkey: {error}"));
+        key.set_value("", &r"C:\Program Files\Demo App\DemoApp.exe")
+            .unwrap_or_else(|error| panic!("write default value: {error}"));
+        key.set_value("Path", &r"C:\Program Files\Demo App")
+            .unwrap_or_else(|error| panic!("write Path value: {error}"));
+        drop(key);
+
+        let mut traces = Vec::new();
+        let mut visited = 0;
+        scan_registry_reference_values(
+            HKEY_CURRENT_USER,
+            &path,
+            &[r"C:\Program Files\Demo App".to_string()],
+            &ScanIdentity::from_name("Demo App"),
+            &mut traces,
+            0,
+            0,
+            true,
+            &mut visited,
+        );
+
+        assert_eq!(traces.len(), 2);
+        assert!(
+            traces.iter().all(|trace| !trace.is_critical),
+            "App Paths 子键下归属明确的值应允许值级清理: {traces:?}"
+        );
+        let _ = root.delete_subkey_all(path);
+    }
+
+    #[test]
+    fn vendor_reference_scan_finds_key_whose_name_differs_from_display_name() {
+        let root = RegKey::predef(HKEY_CURRENT_USER);
+        let base = format!(r"Software\RustYuTestVendor{}", uuid::Uuid::new_v4().simple());
+        let app_key_path = format!(r"{base}\SharedHelper");
+        let (key, _) = root
+            .create_subkey(&app_key_path)
+            .unwrap_or_else(|error| panic!("create vendor key: {error}"));
+        key.set_value("Home", &r"C:\Users\demo\AppData\Local\RustYuSharedTools\Helper")
+            .unwrap_or_else(|error| panic!("write Home value: {error}"));
+        drop(key);
+
+        let mut traces = Vec::new();
+        let mut visited = 0;
+        super::scan_vendor_reference_values(
+            HKEY_CURRENT_USER,
+            &base,
+            &[r"C:\Users\demo\AppData\Local\RustYuSharedTools\Helper".to_string()],
+            &ScanIdentity::from_name("RustYu Shared Helper"),
+            &mut traces,
+            0,
+            2,
+            &mut visited,
+        );
+
+        assert_eq!(traces.len(), 1);
+        assert!(traces[0].path.ends_with(r"\SharedHelper\Home"));
+        assert_eq!(traces[0].confidence_score, 90);
+        assert!(!traces[0].is_critical);
+        let _ = root.delete_subkey_all(base);
     }
 
     #[test]

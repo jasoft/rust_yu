@@ -138,13 +138,117 @@ const VALUE_NAME_PATH_CONTAINERS: &[&[&str]] = &[&["microsoft", "windows", "shel
 
 /// Session Manager\Environment 里的值多为系统全局配置（Path/TEMP/...），
 /// 值数据天然引用众多软件目录，绝不能拿"数据引用"当归属证据；
-/// 该容器只接受"值名即身份"这一种证据（如 RUSTYU_DIRTY_TRACES_HOME）。
+/// 该容器只接受"值名即身份"或"足够长的身份别名 + 白名单用途后缀"，
+/// 且严禁命中系统保留环境变量名（如 Path/TEMP/WINDIR 等）。
 const NAME_ONLY_CONTAINERS: &[&[&str]] = &[&[
     "currentcontrolset",
     "control",
     "session manager",
     "environment",
 ]];
+
+/// 仅限应用专属环境变量使用的白名单用途后缀（与 compact 别名拼接比对）。
+/// 只有“alias（长度 >= 6）+ 后缀”才视为应用私有环境变量，杜绝 `APP`、`JAVA` 等短前缀误删。
+const ALLOWED_ENV_NAME_SUFFIXES: &[&str] = &[
+    "home",
+    "dir",
+    "root",
+    "path",
+    "installdir",
+    "installroot",
+    "installpath",
+    "data",
+    "datadir",
+    "config",
+    "cache",
+    "bin",
+    "log",
+    "logs",
+];
+
+/// 系统保留环境变量黑名单（全小写 compact 比较），无论任何情况均禁止值级删除。
+const RESERVED_ENV_VAR_NAMES: &[&str] = &[
+    "path",
+    "pathext",
+    "temp",
+    "tmp",
+    "windir",
+    "systemroot",
+    "systemdrive",
+    "comspec",
+    "userprofile",
+    "allusersprofile",
+    "public",
+    "programfiles",
+    "programfilesx86",
+    "programw6432",
+    "programdata",
+    "commonprogramfiles",
+    "commonprogramfilesx86",
+    "commonprogramw6432",
+    "appdata",
+    "localappdata",
+    "home",
+    "homedrive",
+    "homepath",
+    "os",
+    "username",
+    "userdomain",
+    "userdomainroamingprofile",
+    "computername",
+    "logonserver",
+    "psmodulepath",
+    "numberofprocessors",
+    "processorarchitecture",
+    "processoridentifier",
+    "processorlevel",
+    "processorrevision",
+    "driverdata",
+    "onedrive",
+    "onedriveconsumer",
+    "onedrivecommercial",
+    "zlib",
+];
+
+fn is_owned_environment_var_name(
+    value_name_compact: &str,
+    identity: &ScanIdentity,
+    data_text: &str,
+    related_path: Option<&str>,
+) -> bool {
+    if value_name_compact.is_empty() || RESERVED_ENV_VAR_NAMES.contains(&value_name_compact) {
+        return false;
+    }
+    let name_matches = identity.aliases().iter().any(|alias| {
+        if alias.is_empty() {
+            return false;
+        }
+        if value_name_compact == alias {
+            return true;
+        }
+        alias.len() >= 6
+            && value_name_compact
+                .strip_prefix(alias.as_str())
+                .is_some_and(|suffix| ALLOWED_ENV_NAME_SUFFIXES.contains(&suffix))
+    });
+    if !name_matches {
+        return false;
+    }
+    // 双重保险：如果环境变量带值数据且 trace 记录了安全安装目录，要求数据确实指向该目录，
+    // 避免同名但指向其他工具的环境变量被误删。
+    if !data_text.is_empty() {
+        if let Some(root) = related_path
+            .and_then(crate::modules::scanner::filesystem::safe_install_location_path)
+        {
+            return crate::modules::system_integration::command_references_related_path(
+                data_text,
+                &root.to_string_lossy(),
+            );
+        }
+        return data_references_identity_as_component(data_text, identity);
+    }
+    true
+}
 
 /// 解析注册表值 trace 的 (hive, 键路径组件(小写), 真实值名)。
 /// 尾组件 `(Default)` 是展示名，真实值名为空串。
@@ -253,20 +357,46 @@ pub fn revalidate_shared_value_ownership(trace: &Trace) -> Result<(), Uninstalle
     let identity = ScanIdentity::from_name(&trace.program_name);
     let value_name_compact =
         crate::modules::scanner::scope::compact_identifier(&value_name);
+    let is_name_only_container = NAME_ONLY_CONTAINERS
+        .iter()
+        .any(|suffix| components_end_with(&components, suffix));
+    let data_text = decode_registry_value_text(&raw);
 
-    // 证据 1：值名即身份（对任何容器都有效，也是 Environment 的唯一证据）
+    if is_name_only_container {
+        return if is_owned_environment_var_name(
+            &value_name_compact,
+            &identity,
+            &data_text,
+            trace.related_path.as_deref(),
+        ) {
+            Ok(())
+        } else {
+            Err(UninstallerError::CriticalSystemItem(format!(
+                "共享键中的值不再归属于该程序，已跳过: {}",
+                trace.path
+            )))
+        };
+    }
+
+    // 证据 1：值名即身份（Run\DemoApp 等）
     let name_is_identity = identity
         .aliases()
         .iter()
         .any(|alias| !alias.is_empty() && alias == &value_name_compact);
 
-    // 证据 2：值数据以完整组件引用程序显示名/别名
-    let data_allowed = !NAME_ONLY_CONTAINERS
-        .iter()
-        .any(|suffix| components_end_with(&components, suffix));
-    let data_text = decode_registry_value_text(&raw);
-    let data_references_identity = data_allowed
-        && data_references_identity_as_component(&data_text, &identity);
+    // 证据 2：值数据以完整组件引用程序显示名/别名，或者明确引用经安全校验的安装目录 related_path
+    // （解决显示名带额外尾词如 "Fixture" / "Edition" 时 Run/App Paths/FirewallRules 被误拒的问题）。
+    let safe_related_root = trace
+        .related_path
+        .as_deref()
+        .and_then(crate::modules::scanner::filesystem::safe_install_location_path);
+    let data_references_identity = data_references_identity_as_component(&data_text, &identity)
+        || safe_related_root.as_ref().is_some_and(|root| {
+            crate::modules::system_integration::command_references_related_path(
+                &data_text,
+                &root.to_string_lossy(),
+            )
+        });
 
     // 证据 3（仅限 MuiCache 这类“值名即 exe 完整路径”的容器）：
     // 值名路径包含程序身份完整组件，或精确命中经安全校验的安装目录 related_path。
@@ -275,16 +405,12 @@ pub fn revalidate_shared_value_ownership(trace: &Trace) -> Result<(), Uninstalle
         .any(|suffix| components_end_with(&components, suffix));
     let value_name_references_program = value_name_is_path_container
         && (data_references_identity_as_component(&value_name, &identity)
-            || trace
-                .related_path
-                .as_deref()
-                .and_then(crate::modules::scanner::filesystem::safe_install_location)
-                .is_some_and(|root| {
-                    crate::modules::system_integration::command_references_related_path(
-                        &value_name,
-                        &root.to_string_lossy(),
-                    )
-                }));
+            || safe_related_root.as_ref().is_some_and(|root| {
+                crate::modules::system_integration::command_references_related_path(
+                    &value_name,
+                    &root.to_string_lossy(),
+                )
+            }));
 
     if name_is_identity || data_references_identity || value_name_references_program {
         Ok(())
@@ -518,7 +644,8 @@ mod tests {
     #[test]
     fn environment_container_rejects_data_reference_and_allows_name_identity_only() {
         // Session Manager\Environment 是系统全局配置（Path/TEMP 等），
-        // 值数据天然引用众多软件目录：只接受"值名即身份"，数据证据必须失效
+        // 值数据天然引用众多软件目录：只接受"值名即身份"或"长别名+白名单用途后缀"，
+        // 绝不允许系统变量或未知名称靠数据引用放行。
         let suffix = uuid::Uuid::new_v4().to_string();
         let base = format!(
             r"Software\rust-yu-test\{suffix}\CurrentControlSet\Control\Session Manager\Environment"
@@ -527,8 +654,14 @@ mod tests {
         let (key, _) = hive.create_subkey(&base).expect("应能创建测试环境键");
         key.set_value("Path", &r"C:\Windows;C:\Program Files\Demo App\bin;C:\Tools")
             .expect("应能写入系统 Path 值");
+        key.set_value("OTHER_TOOL_DIR", &r"C:\Program Files\Demo App")
+            .expect("应能写入无关名称的环境变量");
         key.set_value("DEMO_APP_HOME", &r"C:\Program Files\Demo App")
             .expect("应能写入应用专属变量");
+        key.set_value("DEMO_APP_HOME_OTHER", &r"C:\Program Files\Other App")
+            .expect("应能写入指向其他目录的环境变量");
+        key.set_value("DEMO_APP_CUSTOM", &r"C:\Program Files\Demo App")
+            .expect("应能写入非白名单后缀环境变量");
 
         let path_trace = trace(
             TraceType::RegistryValue,
@@ -538,17 +671,79 @@ mod tests {
             revalidate_shared_value_ownership(&path_trace).is_err(),
             "系统 Path 即使数据里出现程序目录也绝不允许值级删除"
         );
-        // 现状：环境变量名通常是"程序名+用途后缀"（RUSTYU_DIRTY_TRACES_HOME），
-        // 不等于身份别名。按安全优先原则一律拒绝并列为未完成项；待实现
-        // "别名+白名单用途后缀"的精确规则后再放行（见验收文档待办）。
-        let suffixed = trace(
+        let unrelated_name = trace(
             TraceType::RegistryValue,
-            &format!(r"HKCU\{base}\DEMO_APP_HOME"),
+            &format!(r"HKCU\{base}\OTHER_TOOL_DIR"),
         );
         assert!(
-            revalidate_shared_value_ownership(&suffixed).is_err(),
-            "带用途后缀的环境变量名在精确规则落地前必须拒绝"
+            revalidate_shared_value_ownership(&unrelated_name).is_err(),
+            "无关环境变量名即使数据引用程序目录也绝不允许删除"
         );
+        let suffixed_owned = trace(
+            TraceType::RegistryValue,
+            &format!(r"HKCU\{base}\DEMO_APP_HOME"),
+        )
+        .with_related_path(r"C:\Program Files\Demo App".to_string());
+        assert!(
+            revalidate_shared_value_ownership(&suffixed_owned).is_ok(),
+            "长别名+白名单用途后缀且数据指向安装目录的专属环境变量应允许值级删除"
+        );
+        let non_allowlisted_suffix = trace(
+            TraceType::RegistryValue,
+            &format!(r"HKCU\{base}\DEMO_APP_CUSTOM"),
+        );
+        assert!(
+            revalidate_shared_value_ownership(&non_allowlisted_suffix).is_err(),
+            "非白名单后缀的环境变量仍应拒绝"
+        );
+        // 指向无关目录的同名后缀变量必须拒绝
+        key.set_value("DEMO_APP_DIR", &r"C:\Program Files\Unrelated App")
+            .expect("应能写入指向他处的环境变量");
+        let mismatched_target = trace(
+            TraceType::RegistryValue,
+            &format!(r"HKCU\{base}\DEMO_APP_DIR"),
+        )
+        .with_related_path(r"C:\Program Files\Demo App".to_string());
+        assert!(
+            revalidate_shared_value_ownership(&mismatched_target).is_err(),
+            "数据未指向程序安装目录的环境变量必须拒绝"
+        );
+
+        let _ = hive.delete_subkey_all(&base);
+    }
+
+    #[test]
+    fn shared_run_value_accepts_safe_related_install_root_when_display_name_differs() {
+        let suffix = uuid::Uuid::new_v4().to_string();
+        let base = format!(r"Software\rust-yu-test\{suffix}\Microsoft\Windows\CurrentVersion\Run");
+        let hive = RegKey::predef(HKEY_CURRENT_USER);
+        let (key, _) = hive.create_subkey(&base).expect("应能创建测试 Run 键");
+        key.set_value(
+            "RustYuLeftoverMachine",
+            &r#""C:\Program Files\RustYuLeftoverMachine\RustYuLeftoverMachine.exe" /background"#,
+        )
+        .expect("应能写入 Run 值");
+        key.set_value(
+            "OtherApp",
+            &r#""C:\Program Files\OtherApp\OtherApp.exe" /background"#,
+        )
+        .expect("应能写入无关 Run 值");
+
+        let owned = Trace::new(
+            "RustYu Leftover Machine Fixture".to_string(),
+            TraceType::RegistryValue,
+            format!(r"HKCU\{base}\RustYuLeftoverMachine"),
+        )
+        .with_related_path(r"C:\Program Files\RustYuLeftoverMachine".to_string());
+        assert!(revalidate_shared_value_ownership(&owned).is_ok());
+
+        let unrelated = Trace::new(
+            "RustYu Leftover Machine Fixture".to_string(),
+            TraceType::RegistryValue,
+            format!(r"HKCU\{base}\OtherApp"),
+        )
+        .with_related_path(r"C:\Program Files\RustYuLeftoverMachine".to_string());
+        assert!(revalidate_shared_value_ownership(&unrelated).is_err());
 
         let _ = hive.delete_subkey_all(&base);
     }

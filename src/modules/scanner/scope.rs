@@ -245,6 +245,67 @@ fn is_specific_uninstall_entry(components: &[String]) -> bool {
     index + 4 < components.len()
 }
 
+/// 判断是否为当前用户开始菜单 `Programs` 下的应用快捷方式（非系统/自启/固定区）。
+///
+/// 个人开始菜单位于 `AppData\Roaming\Microsoft\Windows\Start Menu\Programs\`，
+/// 因为路径包含 `Microsoft\Windows` 与 `AppData\Roaming\Microsoft`，旧规则会把它
+/// 和任务栏固定/公共开始菜单一起标成受保护项，导致用户无法在残留清理中删除
+/// 已卸载软件留下的个人快捷方式。这里仅放行 `.lnk` / `.url` / `.appref-ms` 文件，
+/// 并严格排除 Startup、Administrative Tools、System Tools 等系统子目录。
+pub fn is_per_user_start_menu_app_shortcut(path: &Path) -> bool {
+    let is_shortcut_ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("lnk")
+                || ext.eq_ignore_ascii_case("url")
+                || ext.eq_ignore_ascii_case("appref-ms")
+        });
+    if !is_shortcut_ext {
+        return false;
+    }
+
+    let components = path_components(path);
+    const USER_PROGRAMS_SEQ: &[&str] = &[
+        "appdata",
+        "roaming",
+        "microsoft",
+        "windows",
+        "start menu",
+        "programs",
+    ];
+    let Some(index) = position_of_sequence(&components, USER_PROGRAMS_SEQ) else {
+        return false;
+    };
+    let tail = &components[index + USER_PROGRAMS_SEQ.len()..];
+    if tail.is_empty() {
+        return false;
+    }
+
+    const PROTECTED_START_MENU_PARTS: &[&str] = &[
+        "startup",
+        "administrative tools",
+        "accessibility",
+        "accessories",
+        "maintenance",
+        "system tools",
+        "windows powershell",
+        "windows tools",
+        "internet explorer",
+        "quick launch",
+        "user pinned",
+        "taskbar",
+        "public",
+        "programdata",
+    ];
+    !tail
+        .iter()
+        .any(|component| PROTECTED_START_MENU_PARTS.contains(&component.as_str()))
+        && !components
+            .iter()
+            .any(|component| matches!(component.as_str(), "public" | "programdata" | "all users"))
+}
+
 /// Shared Windows and shell locations where name-only residue discovery is
 /// forbidden.  Explicit install-location scans apply their own narrower
 /// policy, but also call this guard for child paths before creating traces.
@@ -552,5 +613,45 @@ mod tests {
         assert!(!is_user_program_install_path(std::path::Path::new(
             r"C:\Users\demo\AppData\Local\Demo App"
         )));
+    }
+
+    #[test]
+    fn per_user_start_menu_app_shortcuts_are_distinguished_from_system_areas() {
+        assert!(super::is_per_user_start_menu_app_shortcut(
+            std::path::Path::new(
+                r"C:\Users\demo\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\DemoApp\Demo App.lnk"
+            )
+        ));
+        assert!(super::is_per_user_start_menu_app_shortcut(
+            std::path::Path::new(
+                r"C:\Users\demo\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Demo App.lnk"
+            )
+        ));
+        // Startup / 系统工具 / 公共开始菜单 / 文件夹本体必须保持受保护
+        assert!(!super::is_per_user_start_menu_app_shortcut(
+            std::path::Path::new(
+                r"C:\Users\demo\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\Demo.lnk"
+            )
+        ));
+        assert!(!super::is_per_user_start_menu_app_shortcut(
+            std::path::Path::new(
+                r"C:\Users\demo\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\System Tools\cmd.lnk"
+            )
+        ));
+        assert!(!super::is_per_user_start_menu_app_shortcut(
+            std::path::Path::new(
+                r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\DemoApp\Demo App.lnk"
+            )
+        ));
+        assert!(!super::is_per_user_start_menu_app_shortcut(
+            std::path::Path::new(
+                r"C:\Users\demo\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\DemoApp"
+            )
+        ));
+        assert!(!super::is_per_user_start_menu_app_shortcut(
+            std::path::Path::new(
+                r"C:\Users\demo\AppData\Roaming\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\Demo.lnk"
+            )
+        ));
     }
 }

@@ -107,8 +107,14 @@ async fn clean_traces_with_authorization(
         let shared_container_value = safety::is_shared_application_value_container(&trace);
 
         // 扫描器之外的旧快照、导入报告或手工调用也必须经过同一层
-        // 共享区域保护，避免历史错误候选绕过新的扫描范围规则。
+        // 共享区域保护，避免历史错误候选绕过新的扫描范围规则；
+        // 个人开始菜单中的应用快捷方式归当前用户所有，与扫描器规则保持一致放行。
+        let is_per_user_shortcut = trace.trace_type == TraceType::Shortcut
+            && crate::modules::scanner::scope::is_per_user_start_menu_app_shortcut(Path::new(
+                &trace.path,
+            ));
         if !shared_container_value
+            && !is_per_user_shortcut
             && crate::modules::scanner::scope::is_protected_shared_path(Path::new(&trace.path))
         {
             tracing::warn!(path = %trace.path, "跳过受保护共享区域中的残留候选");

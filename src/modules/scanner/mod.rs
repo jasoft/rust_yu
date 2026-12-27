@@ -188,10 +188,15 @@ async fn scan_all_traces_internal(
 
     if types.contains(&TraceType::Shortcut) {
         let shortcut_identity = identity.clone();
+        let shortcut_program = program.clone();
         let t = traces.clone();
         let c = coverage.clone();
         handles.push(tokio::spawn(async move {
-            match shortcuts::scan_shortcut_traces_with_identity(&shortcut_identity) {
+            let scan_result = shortcut_program.as_ref().map_or_else(
+                || shortcuts::scan_shortcut_traces_with_identity(&shortcut_identity),
+                shortcuts::scan_shortcut_traces_for_program,
+            );
+            match scan_result {
                 Ok(mut traces) => {
                     {
                         let mut guard = t.lock().await;
@@ -422,7 +427,18 @@ fn assign_confidence_scores(identity: &ScanIdentity, traces: &mut [Trace]) {
             TraceType::RegistryKey | TraceType::RegistryValue
         ) && crate::modules::common::utils::is_critical_registry_path(&trace.path)
         {
-            trace.is_critical = true;
+            // 共享应用值容器（Run / App Paths / FirewallRules / Environment / MuiCache）
+            // 中的单个值由 cleaner::safety 的归属重校验 + 值级备份/恢复把关；
+            // 只有不满足白名单或归属校验不通过的值（以及全部键本体）才强制标为受保护，
+            // 避免出现“后端允许值级安全清理，UI 却误标受保护不让选”的不一致。
+            let is_cleanable_shared_value = trace.trace_type == TraceType::RegistryValue
+                && !trace.is_critical
+                && crate::modules::cleaner::safety::is_shared_application_value_container(trace)
+                && crate::modules::cleaner::safety::revalidate_shared_value_ownership(trace)
+                    .is_ok();
+            if !is_cleanable_shared_value {
+                trace.is_critical = true;
+            }
         }
     }
 }

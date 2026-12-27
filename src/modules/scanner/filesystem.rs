@@ -56,13 +56,20 @@ pub fn scan_filesystem_traces_for_program(
     let Some(raw_install_location) = program.install_location.as_deref() else {
         return Ok(traces);
     };
-    let Some(install_location) = safe_install_location(raw_install_location) else {
+    let Some(install_location) = safe_install_location_path(raw_install_location) else {
         tracing::warn!(
             install_location = raw_install_location,
             "安装位置范围过大或属于系统目录，跳过目录内残留扫描"
         );
         return Ok(traces);
     };
+    if !install_location.is_dir() {
+        tracing::debug!(
+            install_location = raw_install_location,
+            "安装位置已不存在（可能已被卸载器清理），跳过目录内残留扫描"
+        );
+        return Ok(traces);
+    }
 
     // 避免同时展示安装根目录和其中的文件；两者被一起勾选会形成重叠删除目标。
     traces.retain(|trace| !same_path(Path::new(&trace.path), &install_location));
@@ -76,7 +83,16 @@ pub fn scan_filesystem_traces_for_program(
     Ok(traces)
 }
 
+#[cfg(test)]
 pub(crate) fn safe_install_location(raw_install_location: &str) -> Option<PathBuf> {
+    safe_install_location_path(raw_install_location).filter(|path| path.is_dir())
+}
+
+/// 校验安装位置路径本身是否安全（非相对路径、非系统/共享根目录），不要求目录当前仍存在。
+///
+/// 供卸载后归属重校验、日志区分“目录已删干净”与“范围不安全”复用，
+/// 避免安装目录被卸载器删掉后，Run/Firewall/快捷方式等关联证据失效。
+pub(crate) fn safe_install_location_path(raw_install_location: &str) -> Option<PathBuf> {
     let trimmed = raw_install_location.trim().trim_matches('"');
     if trimmed.is_empty() {
         return None;
@@ -85,7 +101,6 @@ pub(crate) fn safe_install_location(raw_install_location: &str) -> Option<PathBu
     let path = PathBuf::from(trimmed);
     let safety_path = strip_extended_prefix(&path);
     if !path.is_absolute()
-        || !path.is_dir()
         || path.parent().is_none()
         || utils::is_system_critical_path(&safety_path.to_string_lossy())
         || is_protected_install_location(&safety_path)
@@ -400,6 +415,22 @@ mod tests {
         assert!(safe_install_location(&broad.to_string_lossy()).is_none());
 
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn safe_install_location_path_accepts_removed_app_dir_but_rejects_system_dirs() {
+        let removed = std::env::temp_dir().join(format!(
+            "rust-yu-removed-app-dir-{}",
+            uuid::Uuid::new_v4()
+        ));
+        assert!(!removed.exists());
+        assert!(super::safe_install_location(&removed.to_string_lossy()).is_none());
+        assert_eq!(
+            super::safe_install_location_path(&removed.to_string_lossy()),
+            Some(removed)
+        );
+        assert!(super::safe_install_location_path(r"C:\Windows\System32").is_none());
+        assert!(super::safe_install_location_path(r"C:\Program Files").is_none());
     }
 
     #[test]
