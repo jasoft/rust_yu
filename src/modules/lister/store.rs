@@ -1,15 +1,16 @@
 use super::models::{InstallSource, InstalledProgram, MetadataConfidence, MetadataSource};
 use crate::modules::common::error::UninstallerError;
-use crate::modules::common::text::{build_powershell_script, decode_windows_output};
+use crate::modules::common::text::{
+    build_powershell_script, decode_windows_output, new_hidden_powershell_command,
+};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 
 /// 列出微软商店应用。
 ///
 /// `Get-AppxPackage.Name` 是包标识，不是用户在开始菜单中看到的名称。这里同时读取
 /// AppxManifest.xml 的展示字段，随后在 Rust 侧解析 `ms-resource:` 和图标资源。
 pub fn list_store_apps() -> Result<Vec<InstalledProgram>, UninstallerError> {
-    let output = Command::new("powershell")
+    let output = new_hidden_powershell_command()
         .args([
             "-NoProfile",
             "-Command",
@@ -152,7 +153,7 @@ fn store_app_to_program(app: StoreAppJson) -> Option<InstalledProgram> {
 /// Appx 包，但设置仍会从 AppsFolder/开始菜单注册表把它们列为可安装应用。这里只读取
 /// Shell 的稳定 AUMID，不把所有开始菜单快捷方式泛化成应用。
 fn list_shell_installed_apps() -> Vec<InstalledProgram> {
-    let output = Command::new("powershell")
+    let output = new_hidden_powershell_command()
         .args([
             "-NoProfile",
             "-Command",

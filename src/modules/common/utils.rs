@@ -1,5 +1,6 @@
 use winreg::enums::*;
 use winreg::HKEY;
+use winreg::RegKey;
 
 #[cfg(windows)]
 use windows::Win32::Security::{
@@ -417,6 +418,101 @@ pub fn parse_registry_path(path: &str) -> Option<(HKEY, &str)> {
     } else {
         None
     }
+}
+
+/// 把带 hive 前缀的注册表值路径拆成 (根键, 键路径, 值名)。
+///
+/// 踩坑（实测 Clack Clack 卸载残留）：Explorer 的 MuiCache 直接用可执行文件
+/// 完整路径作为**值名**，例如
+/// `HKCU\SOFTWARE\Classes\Local Settings\...\MuiCache\C:\Users\a\x.exe.FriendlyAppName`。
+/// 值名本身带反斜杠，若按“最后一个反斜杠”拆分，键路径会被截成
+/// `...\MuiCache\C:`，于是备份、删除、安全校验三层同时报错，界面上表现为
+/// “卸载成功但总有 2 项残留清不掉”，并且清理失败把整个任务打成终态。
+///
+/// 这里改为「最长可打开键前缀」：从后往前枚举反斜杠，第一个能在注册表里
+/// 打开的键就是真实键路径。键已被删除时退回 MuiCache 这类已知容器的固定
+/// 分隔点；都不满足再退回最后一个反斜杠，保持与旧行为兼容。
+pub fn parse_registry_value_path(path: &str) -> Option<(HKEY, String, String)> {
+    let path = path.trim().trim_end_matches('\\');
+    let lower = path.to_ascii_lowercase();
+    let prefixes = [
+        ("hkey_local_machine\\", HKEY_LOCAL_MACHINE),
+        ("hklm\\", HKEY_LOCAL_MACHINE),
+        ("hkey_current_user\\", HKEY_CURRENT_USER),
+        ("hkcu\\", HKEY_CURRENT_USER),
+        ("hkey_classes_root\\", HKEY_CLASSES_ROOT),
+        ("hkcr\\", HKEY_CLASSES_ROOT),
+        ("hkey_users\\", HKEY_USERS),
+        ("hku\\", HKEY_USERS),
+    ];
+    let (hkey, rest) = prefixes
+        .iter()
+        .find_map(|(prefix, hkey)| lower.starts_with(prefix).then(|| (*hkey, &path[prefix.len()..])))?;
+    if rest.is_empty() {
+        return None;
+    }
+
+    // 值名 `(Default)` 是扫描器的展示名，真实值名是空串；统一在这里映射，
+    // 避免每个调用方各写一遍并且漏掉一处就永远删不掉默认值。
+    let normalize = |value_name: &str| -> String {
+        if value_name.eq_ignore_ascii_case("(default)") {
+            String::new()
+        } else {
+            value_name.to_string()
+        }
+    };
+
+    // 1. 优先识别已知“值名本身就是完整路径”的容器（如 MuiCache）：
+    //    不依赖键当前是否存在，删除前后及恢复校验时的拆分结果完全确定、一致。
+    //    注意 lower 是“带根键前缀”的整条路径，索引必须减去前缀长度才能映射回 rest。
+    let rest_start = path.len().saturating_sub(rest.len());
+    if let Some(index) = lower[rest_start..].find("\\muicache\\") {
+        let split_at = index + "\\muicache".len();
+        if split_at + 1 < rest.len() {
+            return Some((
+                hkey,
+                rest[..split_at].to_string(),
+                normalize(&rest[split_at + 1..]),
+            ));
+        }
+    }
+
+    let last_pos = rest.rfind('\\')?;
+    if last_pos == 0 || last_pos + 1 >= rest.len() {
+        return None;
+    }
+
+    // 2. 标准单层值路径：父键存在就直接采用最后一个反斜杠。
+    let root = RegKey::predef(hkey);
+    if root.open_subkey(&rest[..last_pos]).is_ok() {
+        return Some((
+            hkey,
+            rest[..last_pos].to_string(),
+            normalize(&rest[last_pos + 1..]),
+        ));
+    }
+
+    // 3. 其他未知的“值名含反斜杠”容器：只有当较短前缀键真实存在且里面确实
+    //    包含该完整值名时才采用，避免父子键已被删除时误把子键名拼进祖父键的值名。
+    let mut boundary = last_pos;
+    while let Some(pos) = rest[..boundary].rfind('\\') {
+        if pos > 0 && pos + 1 < rest.len() {
+            let candidate_value = normalize(&rest[pos + 1..]);
+            if let Ok(key) = root.open_subkey(&rest[..pos]) {
+                if key.get_raw_value(&candidate_value).is_ok() {
+                    return Some((hkey, rest[..pos].to_string(), candidate_value));
+                }
+            }
+        }
+        boundary = pos;
+    }
+
+    // 4. 目标键已被删除（例如清理后验证或恢复前检查）：退回最后一个反斜杠。
+    Some((
+        hkey,
+        rest[..last_pos].to_string(),
+        normalize(&rest[last_pos + 1..]),
+    ))
 }
 
 /// 获取 Windows 系统目录

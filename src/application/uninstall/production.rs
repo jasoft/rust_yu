@@ -1,7 +1,7 @@
 use super::error::{UninstallError, UninstallErrorCode};
 use super::ports::{CleanedTrace, RemovalVerification, UninstallPort, UninstallerExecution};
 use crate::application::target::build_target_search_query;
-use crate::modules::lister::models::{InstallSourceSelector, InstalledProgram, ListProgramsQuery};
+use crate::modules::lister::models::{InstallSourceSelector, InstalledProgram};
 use crate::modules::scanner::models::Trace;
 use crate::modules::{cleaner, common::process, common::utils, lister, scanner, uninstall};
 use async_trait::async_trait;

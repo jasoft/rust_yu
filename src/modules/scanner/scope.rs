@@ -209,12 +209,40 @@ fn path_components(path: &Path) -> Vec<String> {
 }
 
 fn contains_sequence(components: &[String], sequence: &[&str]) -> bool {
-    components.windows(sequence.len()).any(|window| {
-        window
+    position_of_sequence(components, sequence).is_some()
+}
+
+fn position_of_sequence(components: &[String], sequence: &[&str]) -> Option<usize> {
+    if sequence.is_empty() || components.len() < sequence.len() {
+        return None;
+    }
+    (0..=components.len() - sequence.len()).find(|&index| {
+        components[index..index + sequence.len()]
             .iter()
             .zip(sequence.iter())
             .all(|(actual, expected)| actual == expected)
     })
+}
+
+/// 判断是否为注册表卸载 hive 之下的具体应用条目。
+///
+/// `...\Microsoft\Windows\CurrentVersion\Uninstall\<应用键>` 是单个应用私有的
+/// 卸载信息（扫描器按身份精确匹配生成最高置信度痕迹），属于残留清理的核心
+/// 目标；它位于 `Microsoft\Windows` 之下只是 Windows 的目录惯例，不代表共享
+/// 系统状态。仅放行注册表路径；Uninstall 根自身仍禁止整树删除。
+fn is_specific_uninstall_entry(components: &[String]) -> bool {
+    match components.first().map(String::as_str) {
+        Some("hklm") | Some("hkcu") | Some("hkey_local_machine") | Some("hkey_current_user") => {}
+        _ => return false,
+    }
+    let Some(index) = position_of_sequence(
+        components,
+        &["microsoft", "windows", "currentversion", "uninstall"],
+    ) else {
+        return false;
+    };
+    // 序列末端恰好是 Uninstall 根（无应用键段）时依旧受保护。
+    index + 4 < components.len()
 }
 
 /// Shared Windows and shell locations where name-only residue discovery is
@@ -224,6 +252,13 @@ pub fn is_protected_shared_path(path: &Path) -> bool {
     let components = path_components(path);
     if components.is_empty() {
         return true;
+    }
+
+    // 卸载键特例必须先于 ALWAYS_PROTECTED 的 "windows" 组件规则判断：
+    // 否则所有标准卸载键（路径必含 Microsoft\Windows\CurrentVersion\Uninstall）
+    // 都会被误判为受保护共享区域，残留清理将永远无法删除它们。
+    if is_specific_uninstall_entry(&components) {
+        return false;
     }
 
     const ALWAYS_PROTECTED: &[&str] = &[
@@ -420,6 +455,41 @@ mod tests {
         // "footest"（7 位）可用，但 "foo"（3 位）不可用
         assert!(identity.matches_component("Foo Test"));
         assert!(!identity.matches_component("Foo"));
+    }
+
+    #[test]
+    fn specific_uninstall_entries_are_cleanable_but_shared_branches_stay_protected() {
+        // 具体应用卸载键（含值痕迹路径）必须放行，否则卸载残留永远无法删除
+        assert!(!is_protected_shared_path(std::path::Path::new(
+            r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\{68C12A6E-6C3C-4E2A-B299-155F8CBB86F6}_is1",
+        )));
+        assert!(!is_protected_shared_path(std::path::Path::new(
+            r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\7-Zip",
+        )));
+        assert!(!is_protected_shared_path(std::path::Path::new(
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{5FCEA63E-0BF0-4EE8-8C0B-8DE5E0956CE2}",
+        )));
+        assert!(!is_protected_shared_path(std::path::Path::new(
+            r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\{68C12A6E-6C3C-4E2A-B299-155F8CBB86F6}_is1\DisplayName",
+        )));
+        // Uninstall 根自身禁止整树删除
+        assert!(is_protected_shared_path(std::path::Path::new(
+            r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        )));
+        assert!(is_protected_shared_path(std::path::Path::new(
+            r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+        )));
+        // Run/RunOnce 等共享分支依旧保护
+        assert!(is_protected_shared_path(std::path::Path::new(
+            r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+        )));
+        assert!(is_protected_shared_path(std::path::Path::new(
+            r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run",
+        )));
+        // 同名序列的文件系统路径不适用本特例，仍按共享区域保护
+        assert!(is_protected_shared_path(std::path::Path::new(
+            r"C:\Microsoft\Windows\CurrentVersion\Uninstall\Demo",
+        )));
     }
 
     #[test]

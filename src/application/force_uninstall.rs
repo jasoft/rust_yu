@@ -10,7 +10,6 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use walkdir::WalkDir;
 
 const MAX_REGISTRY_CANDIDATES: usize = 200;
@@ -94,12 +93,12 @@ pub fn search_force_uninstall_candidates(
         },
     )
     .map_err(|error| {
-            UninstallError::new(
-                UninstallErrorCode::ForceTargetNotFound,
-                format!("读取已安装程序清单失败: {error}"),
-            )
-        })?
-        .programs;
+        UninstallError::new(
+            UninstallErrorCode::ForceTargetNotFound,
+            format!("读取已安装程序清单失败: {error}"),
+        )
+    })?
+    .programs;
 
     let lowered = trimmed.to_lowercase();
     let mut candidates: Vec<ForceUninstallCandidate> = programs
@@ -122,7 +121,9 @@ pub fn search_force_uninstall_candidates(
     candidates.sort_by(|left, right| {
         let left_prefix = left.name.to_lowercase().starts_with(&lowered);
         let right_prefix = right.name.to_lowercase().starts_with(&lowered);
-        right_prefix.cmp(&left_prefix).then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+        right_prefix
+            .cmp(&left_prefix)
+            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
     });
     candidates.truncate(MAX_FORCE_CANDIDATES);
     Ok(candidates)
@@ -455,7 +456,7 @@ fn resolve_shortcut_target(path: &Path) -> Result<PathBuf, UninstallError> {
     let script = format!(
         "$shell = New-Object -ComObject WScript.Shell; $shortcut = $shell.CreateShortcut('{escaped_path}'); $shortcut.TargetPath"
     );
-    let output = Command::new("powershell")
+    let output = crate::modules::common::text::new_hidden_powershell_command()
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
         .map_err(|error| {
@@ -821,6 +822,17 @@ mod tests {
 
     #[tokio::test]
     async fn cleaning_selected_explicit_target_removes_only_that_fixture() {
+        // 清理会创建备份会话，必须隔离存储目录，避免测试污染用户真实的恢复中心。
+        let _guard = crate::modules::lister::storage::TEST_STORAGE_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let storage_root = std::env::temp_dir().join(format!(
+            "rust-yu-force-clean-storage-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let previous = std::env::var_os("RUST_YU_STORAGE_DIR");
+        std::env::set_var("RUST_YU_STORAGE_DIR", storage_root.join("storage"));
+
         let root = temp_target("clean");
         let payload = root.join("payload.exe");
         fs::write(&payload, b"fixture").expect("测试文件应可写入");
@@ -847,5 +859,11 @@ mod tests {
         assert!(result.success);
         assert_eq!(result.traces_cleaned, 1);
         assert!(!root.exists());
+
+        match previous {
+            Some(value) => std::env::set_var("RUST_YU_STORAGE_DIR", value),
+            None => std::env::remove_var("RUST_YU_STORAGE_DIR"),
+        }
+        let _ = fs::remove_dir_all(storage_root);
     }
 }

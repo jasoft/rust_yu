@@ -1,6 +1,7 @@
-use std::process::Command;
 
-use crate::modules::common::text::{build_powershell_script, decode_windows_output};
+use crate::modules::common::text::{
+    build_powershell_script, decode_windows_output, new_hidden_powershell_command,
+};
 use crate::modules::common::utils::split_command_for_spawn;
 
 use super::models::{
@@ -222,7 +223,7 @@ pub fn restore_snapshot(snapshot: &StartupSnapshot) -> Result<Vec<String>, Start
 }
 
 fn run_powershell(script: &str) -> Result<String, StartupError> {
-    let output = Command::new("powershell")
+    let output = new_hidden_powershell_command()
         .args([
             "-NoProfile",
             "-NonInteractive",

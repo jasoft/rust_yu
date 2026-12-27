@@ -17,6 +17,28 @@ enum StdoutTarget {
     Other,
 }
 
+/// Windows GUI 子系统进程（无控制台）启动控制台子进程时必须传入 CREATE_NO_WINDOW，
+/// 否则每次调用 powershell.exe / sc.exe 都会弹出可见的黑框/PowerShell 窗口。
+#[cfg(windows)]
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// 为后台命令设置 `CREATE_NO_WINDOW` 创建标志，避免 GUI 进程反复闪出控制台窗口。
+pub fn hide_console_window(command: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
+/// 创建隐藏控制台窗口的 PowerShell 命令，供后台元数据扫描、图标提取和系统查询复用。
+pub fn new_hidden_powershell_command() -> std::process::Command {
+    let mut command = std::process::Command::new("powershell.exe");
+    hide_console_window(&mut command);
+    command
+}
+
 pub fn build_powershell_script(script: &str) -> String {
     format!(
         r#"$utf8NoBom = [System.Text.UTF8Encoding]::new($false)

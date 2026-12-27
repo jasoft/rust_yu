@@ -92,6 +92,13 @@ fn is_valid_transition(current: UninstallPhase, next: UninstallPhase) -> bool {
             )
             | (UninstallPhase::CleaningResidues, UninstallPhase::Completed)
             | (UninstallPhase::CleaningResidues, UninstallPhase::Failed)
+            // 部分残留清理失败必须回到“等待清理确认”，不能落到终态 Failed：
+            // 终态会让状态机拒绝重试、跳过和取消，用户被永久卡在复核页
+            // （实测 Clack Clack 的 MuiCache 两项就是这种现场）。
+            | (
+                UninstallPhase::CleaningResidues,
+                UninstallPhase::AwaitingCleanupConfirmation
+            )
     )
 }
 

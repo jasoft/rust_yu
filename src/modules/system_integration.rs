@@ -4,7 +4,10 @@
 //! 破坏性操作前会重新读取当前命令行，并在删除后再次查询系统状态。
 
 use crate::modules::common::error::UninstallerError;
-use crate::modules::common::text::{build_powershell_script, decode_windows_output};
+use crate::modules::common::text::{
+    build_powershell_script, decode_windows_output, hide_console_window,
+    new_hidden_powershell_command,
+};
 use crate::modules::common::utils::{self, split_command_for_spawn};
 use crate::modules::lister::models::InstalledProgram;
 use crate::modules::scanner::models::{ConfidenceReason, Trace, TraceType};
@@ -332,7 +335,7 @@ fn remove_service(trace: &Trace, related_path: &str) -> Result<(), UninstallerEr
     }
 
     // 先尝试停止服务；已经停止时 sc.exe 会返回非零，这不应阻止后续删除。
-    let _ = Command::new("sc.exe").args(["stop", &name]).output();
+    let _ = hide_console_window(Command::new("sc.exe").args(["stop", &name])).output();
     run_native_command("sc.exe", &["delete", &name])?;
     wait_until_service_removed(&name)
 }
@@ -412,7 +415,9 @@ fn wait_until_task_removed(task_path: &str, task_name: &str) -> Result<(), Unins
 }
 
 fn run_native_command(program: &str, args: &[&str]) -> Result<(), UninstallerError> {
-    let output = Command::new(program).args(args).output().map_err(|error| {
+    let output = hide_console_window(Command::new(program).args(args))
+        .output()
+        .map_err(|error| {
         UninstallerError::FileSystem(std::io::Error::other(format!(
             "执行 {program} 失败: {error}"
         )))
@@ -428,7 +433,7 @@ fn run_native_command(program: &str, args: &[&str]) -> Result<(), UninstallerErr
 }
 
 fn run_powershell(script: &str) -> Result<String, UninstallerError> {
-    let output = Command::new("powershell")
+    let output = new_hidden_powershell_command()
         .args([
             "-NoProfile",
             "-NonInteractive",

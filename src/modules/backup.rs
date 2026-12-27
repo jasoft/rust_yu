@@ -242,6 +242,18 @@ enum RegistryHive {
 }
 
 impl RegistryHive {
+    /// 把共享解析器给出的根键映射回内部枚举；不支持的根键直接返回 None，
+    /// 由调用方报“不支持的注册表根键”，避免静默落到 HKLM 上误操作。
+    fn from_hkey(hkey: winreg::HKEY) -> Option<Self> {
+        match hkey {
+            HKEY_LOCAL_MACHINE => Some(Self::LocalMachine),
+            HKEY_CURRENT_USER => Some(Self::CurrentUser),
+            HKEY_CLASSES_ROOT => Some(Self::ClassesRoot),
+            HKEY_USERS => Some(Self::Users),
+            _ => None,
+        }
+    }
+
     fn root_key(self) -> RegKey {
         let hkey = match self {
             Self::LocalMachine => HKEY_LOCAL_MACHINE,
@@ -1377,8 +1389,15 @@ fn registry_node_bytes(node: &RegistryNode) -> u64 {
 fn restore_registry_key(payload_path: &Path) -> Result<(), UninstallerError> {
     let payload = read_json_file::<RegistryKeyPayload>(payload_path)?;
     let root = payload.hive.root_key();
-    match root.open_subkey_with_flags(&payload.key_path, KEY_READ | KEY_WRITE) {
-        Ok(existing) => return restore_registry_node(&existing, &payload.root),
+    match root.open_subkey_with_flags(&payload.key_path, KEY_READ) {
+        Ok(existing) => {
+            if verify_registry_node_exact(&existing, &payload.root)? {
+                return Ok(());
+            }
+            return Err(UninstallerError::Other(
+                "恢复注册表键目标已存在且内容不同，为避免覆盖或合并而跳过".to_string(),
+            ));
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(UninstallerError::Registry(error.to_string())),
     }
@@ -1386,6 +1405,46 @@ fn restore_registry_key(payload_path: &Path) -> Result<(), UninstallerError> {
         .create_subkey(&payload.key_path)
         .map_err(|error| UninstallerError::Registry(error.to_string()))?;
     restore_registry_node(&key, &payload.root)
+}
+
+/// 严格比对现有注册表子树与备份快照是否完全一致（既无缺失也无新增值/子键）。
+/// 只有完全一致时才允许幂等返回成功，避免把旧备份合并进重新创建的同名键中。
+fn verify_registry_node_exact(key: &RegKey, node: &RegistryNode) -> Result<bool, UninstallerError> {
+    let mut existing_values = 0usize;
+    for entry in key.enum_values() {
+        let (name, raw) = entry.map_err(|error| UninstallerError::Registry(error.to_string()))?;
+        existing_values += 1;
+        let Some(expected) = node.values.iter().find(|item| item.name == name) else {
+            return Ok(false);
+        };
+        if raw_registry_value(&raw) != expected.value {
+            return Ok(false);
+        }
+    }
+    if existing_values != node.values.len() {
+        return Ok(false);
+    }
+
+    let mut existing_children = 0usize;
+    for child_name in key.enum_keys() {
+        let child_name =
+            child_name.map_err(|error| UninstallerError::Registry(error.to_string()))?;
+        existing_children += 1;
+        let Some(expected_child) = node
+            .children
+            .iter()
+            .find(|item| item.name.eq_ignore_ascii_case(&child_name))
+        else {
+            return Ok(false);
+        };
+        let child_key = key
+            .open_subkey_with_flags(&child_name, KEY_READ)
+            .map_err(|error| UninstallerError::Registry(error.to_string()))?;
+        if !verify_registry_node_exact(&child_key, expected_child)? {
+            return Ok(false);
+        }
+    }
+    Ok(existing_children == node.children.len())
 }
 
 fn restore_registry_node(key: &RegKey, node: &RegistryNode) -> Result<(), UninstallerError> {
@@ -1546,28 +1605,21 @@ fn parse_registry_key_path(path: &str) -> Result<(RegistryHive, String), Uninsta
 fn parse_registry_value_path(
     path: &str,
 ) -> Result<(RegistryHive, String, String), UninstallerError> {
-    let (hive, rest) = parse_registry_prefix(path)?;
-    let separator = rest
-        .rfind('\\')
-        .ok_or_else(|| UninstallerError::Registry("注册表值路径缺少键路径".to_string()))?;
-    let key_path = &rest[..separator];
-    let value_name = &rest[separator + 1..];
-    if key_path.is_empty() {
-        return Err(UninstallerError::Registry("注册表值键路径为空".to_string()));
-    }
-    // 扫描器路径里默认值以展示名 `(Default)` 结尾，真实值名是空串；
-    // 不做映射会按字面量读取失败，导致默认值永远无法进入备份/恢复。
-    let value_name = if value_name.eq_ignore_ascii_case("(Default)") {
-        ""
-    } else {
-        value_name
-    };
+    // 必须复用 common::utils 的共享解析：Explorer 的 MuiCache 直接用可执行
+    // 文件完整路径作为值名（值名本身含反斜杠）。按“最后一个反斜杠”拆分
+    // 会把键路径截断成 `...\MuiCache\C:`，备份读不到值、删除删不掉、
+    // 删除后校验也永远失败，表现为“卸载成功但总有几项残留清不掉”。
+    //
     // 值级备份只读取单个值做快照，不做关键路径整段拦截：防火墙规则值位于
     // HKLM\SYSTEM 下、Run/App Paths 值位于共享分支下，它们需要可备份才能
     // 安全删除；"是否允许删除"由 cleaner::safety 的共享容器白名单 + 归属
     // 重校验把守，备份侧不再重复设卡（整键备份仍走 parse_registry_key_path
     // 的关键路径检查）。
-    Ok((hive, key_path.to_string(), value_name.to_string()))
+    let (hkey, key_path, value_name) = utils::parse_registry_value_path(path)
+        .ok_or_else(|| UninstallerError::Registry("无效的注册表值路径".to_string()))?;
+    let hive = RegistryHive::from_hkey(hkey)
+        .ok_or_else(|| UninstallerError::Registry("不支持的注册表根键".to_string()))?;
+    Ok((hive, key_path, value_name))
 }
 
 fn parse_registry_prefix(path: &str) -> Result<(RegistryHive, &str), UninstallerError> {
@@ -2638,6 +2690,89 @@ mod tests {
             assert_eq!(
                 fs::read(source.join("lost.txt")).expect("源文件须保留"),
                 b"original"
+            );
+        });
+    }
+
+    #[test]
+    fn registry_restore_conflict_preserves_entire_recreated_target() {
+        with_storage_root("registry-conflict", |_| {
+            struct RegistryFixture(String);
+            impl Drop for RegistryFixture {
+                fn drop(&mut self) {
+                    let _ = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+                        .delete_subkey_all(&self.0);
+                }
+            }
+            let root = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+            let path = format!(
+                "Software\\RustYu\\RestoreConflictTest\\{}",
+                uuid::Uuid::new_v4()
+            );
+            let (original, disposition) = root.create_subkey(&path).expect("创建独占UUID键");
+            assert_eq!(
+                disposition,
+                winreg::enums::RegDisposition::REG_CREATED_NEW_KEY
+            );
+            let fixture = RegistryFixture(path);
+            original
+                .set_value("Original", &"backup-original")
+                .expect("写备份数据");
+            original
+                .create_subkey("OriginalChild")
+                .expect("备份子键")
+                .0
+                .set_value("Number", &42u32)
+                .expect("子键备份值");
+            drop(original);
+            let trace = Trace::new(
+                "RustYu registry conflict fixture".to_string(),
+                TraceType::RegistryKey,
+                format!("HKCU\\{}", fixture.0),
+            );
+            let prepared = prepare_for_traces(std::slice::from_ref(&trace), "registry conflict")
+                .expect("备份成功")
+                .expect("存在会话");
+            root.delete_subkey_all(&fixture.0)
+                .expect("仅删除独占测试键");
+            record_cleanup_result(&prepared.session_id, &trace.id, true, None).expect("记录清理");
+            let (recreated, _) = root
+                .create_subkey(&fixture.0)
+                .expect("模拟同名键被重新创建");
+            recreated
+                .set_value("LaterUserData", &"preserve-later-data")
+                .expect("新数据");
+            recreated
+                .create_subkey("LaterChild")
+                .expect("新子键")
+                .0
+                .set_value("NewNumber", &99u32)
+                .expect("新子键值");
+            let mut count = 0;
+            let before = super::capture_registry_node(&recreated, &fixture.0, 0, &mut count)
+                .expect("独立快照冲突目标");
+            let before = serde_json::to_vec(&before).expect("序列化冲突快照");
+            for _ in 0..2 {
+                let result = restore_session(&prepared.session_id).expect("返回逐项冲突");
+                assert!(!result.success, "目标新增内容不能被合并后误报恢复成功");
+                let mut count = 0;
+                let after = super::capture_registry_node(&recreated, &fixture.0, 0, &mut count)
+                    .expect("读回整棵冲突树");
+                assert_eq!(
+                    serde_json::to_vec(&after).expect("序列化读回"),
+                    before,
+                    "拒绝恢复时也不得先写入旧值或旧子键"
+                );
+            }
+            drop(recreated);
+            root.delete_subkey_all(&fixture.0)
+                .expect("仅移除本测试创建的冲突树");
+            let result = restore_session(&prepared.session_id).expect("冲突解除后可恢复");
+            assert!(result.success);
+            assert!(
+                restore_session(&prepared.session_id)
+                    .expect("完整一致时幂等重试")
+                    .success
             );
         });
     }

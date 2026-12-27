@@ -124,7 +124,17 @@ const SHARED_APPLICATION_VALUE_CONTAINERS: &[&[&str]] = &[
         "firewallpolicy",
         "firewallrules",
     ],
+    // Explorer 的 MuiCache 保存每应用可执行文件的显示名/厂商名缓存；键本身位于
+    // Microsoft\Windows\Shell 下绝不能删键，但单个应用对应的值（值名为完整 exe 路径）
+    // 允许按归属重校验后做值级删除（否则如 Clack Clack 等应用每次卸载都会留下 2 项清不掉）。
+    &["microsoft", "windows", "shell", "muicache"],
 ];
+
+/// 值名本身就是可执行文件完整路径的共享容器（目前仅 Explorer MuiCache）。
+/// 例如 `C:\Users\u\AppData\Local\Clack Clack\clack-clack.exe.ApplicationCompany`
+/// 的值数据可能是发行商名（如 `mossling`），不包含程序名，必须同时允许按“值名路径”
+/// 校验归属。
+const VALUE_NAME_PATH_CONTAINERS: &[&[&str]] = &[&["microsoft", "windows", "shell", "muicache"]];
 
 /// Session Manager\Environment 里的值多为系统全局配置（Path/TEMP/...），
 /// 值数据天然引用众多软件目录，绝不能拿"数据引用"当归属证据；
@@ -141,13 +151,10 @@ const NAME_ONLY_CONTAINERS: &[&[&str]] = &[&[
 fn parse_value_trace(
     trace: &Trace,
 ) -> Option<(winreg::HKEY, Vec<String>, String)> {
-    let (hkey, subkey) = utils::parse_registry_path(&trace.path)?;
-    // rsplit_once 返回 (其前的键路径, 最后一个组件=值名)
-    let (key_path, value_display_name) = subkey.rsplit_once('\\')?;
-    let value_name = match value_display_name {
-        "(Default)" | "(default)" => String::new(),
-        other => other.to_string(),
-    };
+    // 必须复用共享解析器：MuiCache 的值名本身就是可执行文件完整路径
+    // （值名含反斜杠），按“最后一个反斜杠”拆分会把键路径截断，导致
+    // 归属重校验读到错误的键并一直失败。
+    let (hkey, key_path, value_name) = utils::parse_registry_value_path(&trace.path)?;
     let components = key_path
         .split('\\')
         .map(|component| component.trim().to_lowercase())
@@ -261,7 +268,25 @@ pub fn revalidate_shared_value_ownership(trace: &Trace) -> Result<(), Uninstalle
     let data_references_identity = data_allowed
         && data_references_identity_as_component(&data_text, &identity);
 
-    if name_is_identity || data_references_identity {
+    // 证据 3（仅限 MuiCache 这类“值名即 exe 完整路径”的容器）：
+    // 值名路径包含程序身份完整组件，或精确命中经安全校验的安装目录 related_path。
+    let value_name_is_path_container = VALUE_NAME_PATH_CONTAINERS
+        .iter()
+        .any(|suffix| components_end_with(&components, suffix));
+    let value_name_references_program = value_name_is_path_container
+        && (data_references_identity_as_component(&value_name, &identity)
+            || trace
+                .related_path
+                .as_deref()
+                .and_then(crate::modules::scanner::filesystem::safe_install_location)
+                .is_some_and(|root| {
+                    crate::modules::system_integration::command_references_related_path(
+                        &value_name,
+                        &root.to_string_lossy(),
+                    )
+                }));
+
+    if name_is_identity || data_references_identity || value_name_references_program {
         Ok(())
     } else {
         Err(UninstallerError::CriticalSystemItem(format!(
@@ -580,6 +605,54 @@ mod tests {
         );
         unshared.is_shared = false;
         assert!(revalidate_shared_value_ownership(&unshared).is_ok());
+
+        let _ = hive.delete_subkey_all(&base);
+    }
+
+    #[test]
+    fn muicache_values_with_backslash_names_pass_container_and_ownership_checks() {
+        let suffix = uuid::Uuid::new_v4().to_string();
+        let base = format!(
+            r"Software\rust-yu-test\{suffix}\Microsoft\Windows\Shell\MuiCache"
+        );
+        let hive = RegKey::predef(HKEY_CURRENT_USER);
+        let (key, _) = hive.create_subkey(&base).expect("应能创建 MuiCache 测试键");
+        let friendly_name = r"C:\Users\demo\AppData\Local\Clack Clack\clack-clack.exe.FriendlyAppName";
+        let company_name = r"C:\Users\demo\AppData\Local\Clack Clack\clack-clack.exe.ApplicationCompany";
+        let stranger_name = r"C:\Program Files\OtherApp\other.exe.FriendlyAppName";
+        key.set_value(friendly_name, &"Clack Clack")
+            .expect("应能写入 FriendlyAppName");
+        key.set_value(company_name, &"mossling")
+            .expect("应能写入 ApplicationCompany");
+        key.set_value(stranger_name, &"Other App")
+            .expect("应能写入无关程序的 MuiCache 值");
+
+        let friendly_trace = Trace::new(
+            "Clack Clack".to_string(),
+            TraceType::RegistryValue,
+            format!(r"HKCU\{base}\{friendly_name}"),
+        )
+        .with_related_path(r"C:\Users\demo\AppData\Local\Clack Clack".to_string());
+        let company_trace = Trace::new(
+            "Clack Clack".to_string(),
+            TraceType::RegistryValue,
+            format!(r"HKCU\{base}\{company_name}"),
+        )
+        .with_related_path(r"C:\Users\demo\AppData\Local\Clack Clack".to_string());
+        let stranger_trace = Trace::new(
+            "Clack Clack".to_string(),
+            TraceType::RegistryValue,
+            format!(r"HKCU\{base}\{stranger_name}"),
+        )
+        .with_related_path(r"C:\Users\demo\AppData\Local\Clack Clack".to_string());
+
+        assert!(is_shared_application_value_container(&friendly_trace));
+        assert!(is_shared_application_value_container(&company_trace));
+        assert!(revalidate_shared_value_ownership(&friendly_trace).is_ok());
+        // ApplicationCompany 的值是发行商 "mossling"（不含程序名），必须通过值名路径归属放行
+        assert!(revalidate_shared_value_ownership(&company_trace).is_ok());
+        // 同键下的其他程序值必须被拒绝
+        assert!(revalidate_shared_value_ownership(&stranger_trace).is_err());
 
         let _ = hive.delete_subkey_all(&base);
     }

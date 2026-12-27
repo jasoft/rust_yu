@@ -76,7 +76,7 @@ pub fn scan_filesystem_traces_for_program(
     Ok(traces)
 }
 
-pub(super) fn safe_install_location(raw_install_location: &str) -> Option<PathBuf> {
+pub(crate) fn safe_install_location(raw_install_location: &str) -> Option<PathBuf> {
     let trimmed = raw_install_location.trim().trim_matches('"');
     if trimmed.is_empty() {
         return None;

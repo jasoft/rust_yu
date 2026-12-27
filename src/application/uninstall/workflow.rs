@@ -259,19 +259,38 @@ where
     }
 
     if selected.is_empty() {
+        let total_cleaned = job
+            .cleanup_results
+            .iter()
+            .filter(|item| item.success)
+            .count();
+        let total_bytes_freed: u64 = job
+            .cleanup_results
+            .iter()
+            .filter(|item| item.success)
+            .map(|item| item.bytes_freed)
+            .sum();
+        let total_found = total_cleaned + job.snapshot.traces.len();
+        let message = if total_cleaned > 0 {
+            format!("卸载完成，已清理 {total_cleaned} 项残留并跳过剩余项")
+        } else {
+            "卸载完成，已跳过残留清理".to_string()
+        };
         transition_with_progress(
             job,
             UninstallPhase::Completed,
             UninstallEventPayload::Finished {
                 success: true,
-                message: "卸载完成，已跳过残留清理".to_string(),
+                message: message.clone(),
             },
             &mut on_event,
         )?;
         let outcome = UninstallOutcome {
             success: true,
-            message: "卸载完成，已跳过残留清理".to_string(),
-            traces_found: job.snapshot.traces.len(),
+            message,
+            traces_found: total_found,
+            traces_cleaned: total_cleaned,
+            bytes_freed: total_bytes_freed,
             ..UninstallOutcome::default()
         };
         job.outcome = Some(outcome.clone());
@@ -291,20 +310,23 @@ where
         Ok(results) => results,
         Err(error) => return fail_job_with_progress(job, error, &mut on_event),
     };
-    job.cleanup_results = selected
-        .iter()
-        .zip(cleaned.iter())
-        .map(
-            |(trace, result)| crate::modules::cleaner::models::CleanResult {
-                trace_id: trace.id.clone(),
-                path: trace.path.clone(),
-                success: result.success,
-                error: result.error.clone(),
-                bytes_freed: result.bytes_freed,
-                backup_id: result.backup_id.clone(),
-            },
-        )
-        .collect();
+    // 清理结果必须累计而不是覆盖：部分失败后用户会重试，历史报告要保留
+    // 每一次尝试的真实结果，否则重试一次就把之前的失败记录抹掉了。
+    job.cleanup_results.extend(
+        selected
+            .iter()
+            .zip(cleaned.iter())
+            .map(
+                |(trace, result)| crate::modules::cleaner::models::CleanResult {
+                    trace_id: trace.id.clone(),
+                    path: trace.path.clone(),
+                    success: result.success,
+                    error: result.error.clone(),
+                    bytes_freed: result.bytes_freed,
+                    backup_id: result.backup_id.clone(),
+                },
+            ),
+    );
     if let Err(error) = port.invalidate_cache(&job.snapshot.program.id).await {
         return fail_job_with_progress(job, error, &mut on_event);
     }
@@ -315,9 +337,104 @@ where
         .filter(|item| item.success)
         .map(|item| item.bytes_freed)
         .sum();
+    // 部分失败绝不能落到终态 Failed：终点状态会让状态机拒绝重试、跳过和
+    // 取消，用户被永久卡在复核页（实测 Clack Clack 的两项 MuiCache 残留）。
+    // 正确处理是退回「等待清理确认」，只把没清掉的项目留在列表里，
+    // 用户既可以再次尝试，也可以显式跳过清理完成卸载。
+    let failed_traces = selected
+        .iter()
+        .zip(cleaned.iter())
+        .filter(|(_, result)| !result.success)
+        .map(|(trace, result)| (trace.clone(), result.error.clone()))
+        .collect::<Vec<_>>();
+
+    let succeeded_ids = selected
+        .iter()
+        .zip(cleaned.iter())
+        .filter(|(_, result)| result.success)
+        .map(|(trace, _)| trace.id.clone())
+        .collect::<std::collections::HashSet<_>>();
+
+    if failed_traces.is_empty() {
+        let total_cleaned = job
+            .cleanup_results
+            .iter()
+            .filter(|item| item.success)
+            .count();
+        let total_bytes_freed: u64 = job
+            .cleanup_results
+            .iter()
+            .filter(|item| item.success)
+            .map(|item| item.bytes_freed)
+            .sum();
+        let remaining_unselected = job
+            .snapshot
+            .traces
+            .iter()
+            .filter(|trace| !succeeded_ids.contains(&trace.id))
+            .count();
+        let total_found = total_cleaned + remaining_unselected;
+        let outcome = UninstallOutcome {
+            success: true,
+            message: format!("卸载完成，已清理 {total_cleaned} 项残留"),
+            traces_found: total_found,
+            traces_cleaned: total_cleaned,
+            bytes_freed: total_bytes_freed,
+            ..UninstallOutcome::default()
+        };
+        transition_with_progress(
+            job,
+            UninstallPhase::Completed,
+            UninstallEventPayload::CleanupCompleted {
+                success_count,
+                failed_count,
+            },
+            &mut on_event,
+        )?;
+        job.outcome = Some(outcome.clone());
+        return Ok(outcome);
+    }
+
+    // 失败原因逐条写日志：截图与报告只展示汇总，排查必须能拿到完整原因。
+    for (trace, reason) in &failed_traces {
+        tracing::warn!(
+            job_id = %job.snapshot.job_id.0,
+            trace_id = %trace.id,
+            trace_type = %trace.trace_type,
+            path = %trace.path,
+            reason = reason.as_deref().unwrap_or("未提供原因"),
+            "残留清理失败项"
+        );
+    }
+    let first_reason = failed_traces
+        .first()
+        .and_then(|(_, reason)| reason.clone())
+        .unwrap_or_else(|| "原因未记录".to_string());
+    let mut message = format!(
+        "已清理 {success_count} 项残留，{failed_count} 项未能清理：{first_reason}；可重试或跳过清理完成卸载"
+    );
+    if failed_count > 1 {
+        message.push_str(&format!("（共 {failed_count} 项失败，完整原因见日志）"));
+    }
+    // 只移除已成功清理的项：失败项与本轮未勾选的剩余项都要保留，避免误丢未处理候选。
+    job.snapshot
+        .traces
+        .retain(|trace| !succeeded_ids.contains(&trace.id));
+    job.residue_review.traces = job.snapshot.traces.clone();
+    job.residue_review.default_selected_ids = job
+        .snapshot
+        .traces
+        .iter()
+        .filter(|trace| {
+            !trace.is_critical
+                && trace.confidence == crate::modules::scanner::models::Confidence::High
+        })
+        .map(|trace| trace.id.clone())
+        .collect();
+    job.snapshot.selected_trace_ids.clear();
     let outcome = UninstallOutcome {
-        success: failed_count == 0,
-        message: format!("卸载完成，已清理 {success_count} 项残留"),
+        success: false,
+        message,
         traces_found: job.snapshot.traces.len(),
         traces_cleaned: success_count,
         bytes_freed,
@@ -325,11 +442,7 @@ where
     };
     transition_with_progress(
         job,
-        if outcome.success {
-            UninstallPhase::Completed
-        } else {
-            UninstallPhase::Failed
-        },
+        UninstallPhase::AwaitingCleanupConfirmation,
         UninstallEventPayload::CleanupCompleted {
             success_count,
             failed_count,
@@ -773,5 +886,210 @@ mod tests {
             job.outcome.as_ref().map(|outcome| outcome.bytes_freed),
             Some(10)
         );
+    }
+
+    #[derive(Clone)]
+    struct FlakyCleanPort {
+        base: FakePort,
+        fail_second_once: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    #[async_trait]
+    impl UninstallPort for FlakyCleanPort {
+        async fn resolve_program_by_id(
+            &self,
+            program_id: &str,
+        ) -> Result<InstalledProgram, UninstallError> {
+            self.base.resolve_program_by_id(program_id).await
+        }
+        async fn save_snapshot(&self, program: &InstalledProgram) -> Result<(), UninstallError> {
+            self.base.save_snapshot(program).await
+        }
+        async fn ensure_administrator(&self) -> Result<(), UninstallError> {
+            self.base.ensure_administrator().await
+        }
+        async fn run_uninstaller(
+            &self,
+            program: &InstalledProgram,
+            timeout_secs: u64,
+        ) -> Result<UninstallerExecution, UninstallError> {
+            self.base.run_uninstaller(program, timeout_secs).await
+        }
+        async fn verify_removal(
+            &self,
+            program: &InstalledProgram,
+            timeout_secs: u64,
+        ) -> Result<RemovalVerification, UninstallError> {
+            self.base.verify_removal(program, timeout_secs).await
+        }
+        async fn scan_residues(
+            &self,
+            program: &InstalledProgram,
+        ) -> Result<Vec<Trace>, UninstallError> {
+            self.base.scan_residues(program).await
+        }
+        async fn clean_traces(
+            &self,
+            traces: &[Trace],
+        ) -> Result<Vec<CleanedTrace>, UninstallError> {
+            let should_fail = self
+                .fail_second_once
+                .swap(false, std::sync::atomic::Ordering::SeqCst);
+            Ok(traces
+                .iter()
+                .enumerate()
+                .map(|(index, _)| {
+                    if should_fail && index == 1 {
+                        CleanedTrace {
+                            trace_id_hash: index as u64,
+                            success: false,
+                            error: Some("测试模拟失败".to_string()),
+                            bytes_freed: 0,
+                            backup_id: None,
+                        }
+                    } else {
+                        CleanedTrace {
+                            trace_id_hash: index as u64,
+                            success: true,
+                            error: None,
+                            bytes_freed: 100,
+                            backup_id: None,
+                        }
+                    }
+                })
+                .collect())
+        }
+        async fn invalidate_cache(&self, program_id: &str) -> Result<(), UninstallError> {
+            self.base.invalidate_cache(program_id).await
+        }
+    }
+
+    #[tokio::test]
+    async fn partial_cleanup_failure_returns_to_review_and_allows_retry_or_skip() {
+        let mut base = FakePort::new();
+        base.traces.push(
+            Trace::new(
+                "Demo".to_string(),
+                TraceType::RegistryValue,
+                r"HKCU\Software\Demo\FailedOnce".to_string(),
+            )
+            .with_confidence(Confidence::High),
+        );
+        base.traces.push(
+            Trace::new(
+                "Demo".to_string(),
+                TraceType::File,
+                r"C:\Demo.unselected".to_string(),
+            )
+            .with_confidence(Confidence::Low),
+        );
+
+        let port = FlakyCleanPort {
+            base: base.clone(),
+            fail_second_once: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        };
+        let mut job = plan_uninstall(&port, "demo-id")
+            .await
+            .expect("plan should succeed");
+        execute_uninstall(&port, &mut job, 1)
+            .await
+            .expect("execute should succeed");
+        let first_two = vec![
+            job.snapshot.traces[0].id.clone(),
+            job.snapshot.traces[1].id.clone(),
+        ];
+        let unselected_id = job.snapshot.traces[2].id.clone();
+
+        // 第一轮：第 1 项成功、第 2 项失败 -> 必须退回 AwaitingCleanupConfirmation，不能锁死在 Failed
+        let first = clean_uninstall_residues(
+            &port,
+            &mut job,
+            CleanupSelection {
+                trace_ids: first_two.clone(),
+                confirm: true,
+            },
+        )
+        .await
+        .expect("partial failure should return outcome instead of locking state");
+        assert!(!first.success);
+        assert_eq!(
+            job.phase,
+            crate::application::uninstall::UninstallPhase::AwaitingCleanupConfirmation
+        );
+        // 第 1 项已移除，第 2 项（失败）和第 3 项（未选中）必须都在剩余列表里
+        assert_eq!(job.residue_review.traces.len(), 2);
+        assert!(job
+            .residue_review
+            .traces
+            .iter()
+            .any(|trace| trace.id == first_two[1]));
+        assert!(job
+            .residue_review
+            .traces
+            .iter()
+            .any(|trace| trace.id == unselected_id));
+
+        // 第二轮重试失败项：应该成功进入 Completed，并累计两轮清理结果
+        let second = clean_uninstall_residues(
+            &port,
+            &mut job,
+            CleanupSelection {
+                trace_ids: vec![first_two[1].clone()],
+                confirm: true,
+            },
+        )
+        .await
+        .expect("retry should succeed");
+        assert!(second.success);
+        assert_eq!(
+            job.phase,
+            crate::application::uninstall::UninstallPhase::Completed
+        );
+        assert_eq!(second.traces_cleaned, 2);
+        assert_eq!(second.traces_found, 3);
+        assert_eq!(second.bytes_freed, 200);
+
+        // 对照：部分失败后点击“跳过清理”（空选择）也必须直接完成并保留已清理计数
+        let skip_port = FlakyCleanPort {
+            base,
+            fail_second_once: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        };
+        let mut skip_job = plan_uninstall(&skip_port, "demo-id")
+            .await
+            .expect("plan should succeed");
+        execute_uninstall(&skip_port, &mut skip_job, 1)
+            .await
+            .expect("execute should succeed");
+        let ids = vec![
+            skip_job.snapshot.traces[0].id.clone(),
+            skip_job.snapshot.traces[1].id.clone(),
+        ];
+        let _ = clean_uninstall_residues(
+            &skip_port,
+            &mut skip_job,
+            CleanupSelection {
+                trace_ids: ids,
+                confirm: true,
+            },
+        )
+        .await
+        .expect("partial failure");
+        let skipped = clean_uninstall_residues(
+            &skip_port,
+            &mut skip_job,
+            CleanupSelection {
+                trace_ids: Vec::new(),
+                confirm: true,
+            },
+        )
+        .await
+        .expect("skip after partial failure should succeed");
+        assert!(skipped.success);
+        assert_eq!(
+            skip_job.phase,
+            crate::application::uninstall::UninstallPhase::Completed
+        );
+        assert_eq!(skipped.traces_cleaned, 1);
+        assert_eq!(skipped.traces_found, 3);
     }
 }

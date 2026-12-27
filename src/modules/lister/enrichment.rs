@@ -1,7 +1,6 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use chrono::NaiveDate;
@@ -14,7 +13,9 @@ use super::models::{
     MetadataWarmupKind, SlowAppInfo,
 };
 use super::storage;
-use crate::modules::common::text::{build_powershell_script, decode_windows_output};
+use crate::modules::common::text::{
+    build_powershell_script, decode_windows_output, new_hidden_powershell_command,
+};
 
 const SIZE_SCAN_TIMEOUT: Duration = Duration::from_millis(300);
 const SIZE_SCAN_MAX_ENTRIES: usize = 20_000;
@@ -1092,7 +1093,7 @@ public static class ShellIconBridge {
 }
 "##;
 
-        let output = Command::new("powershell")
+        let output = new_hidden_powershell_command()
             .args([
                 "-NoProfile",
                 "-NonInteractive",

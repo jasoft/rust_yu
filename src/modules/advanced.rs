@@ -15,7 +15,6 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use uuid::Uuid;
 
 const STORAGE_ENV: &str = "RUST_YU_STORAGE_DIR";
@@ -71,7 +70,7 @@ fn inspect_signature(
         "$s=Get-AuthenticodeSignature -LiteralPath '{}'; [pscustomobject]@{{Status=[string]$s.Status;Subject=if($s.SignerCertificate){{$s.SignerCertificate.Subject}}else{{$null}}}} | ConvertTo-Json -Compress",
         escaped
     );
-    match Command::new("powershell.exe")
+    match crate::modules::common::text::new_hidden_powershell_command()
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
     {

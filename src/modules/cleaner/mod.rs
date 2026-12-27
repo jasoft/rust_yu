@@ -400,10 +400,90 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reviewed_cleanup_removes_stale_uninstall_registry_entry() {
+        let _guard = TEST_STORAGE_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let storage_root = std::env::temp_dir().join(format!(
+            "rust-yu-cleaner-uninstall-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        // 在真实的 HKCU 卸载根下创建测试键，模拟"安装目录已丢失、仅剩卸载信息"
+        // 的失效安装残留；键名带 UUID，避免与本机真实卸载项冲突。
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+        let key_name = format!("RustYuTestUninstall-{}", uuid::Uuid::new_v4());
+        let subkey_path =
+            format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{key_name}");
+        let (test_key, _) = RegKey::predef(HKEY_CURRENT_USER)
+            .create_subkey(&subkey_path)
+            .unwrap_or_else(|error| panic!("create uninstall test key: {error}"));
+        test_key
+            .set_value("DisplayName", &"RustYu Uninstall Test")
+            .unwrap_or_else(|error| panic!("write DisplayName: {error}"));
+        drop(test_key);
+
+        let previous = std::env::var_os("RUST_YU_STORAGE_DIR");
+        std::env::set_var("RUST_YU_STORAGE_DIR", storage_root.join("storage"));
+        let full_path = format!(r"HKCU\{subkey_path}");
+        let trace = Trace::new(
+            "RustYu Uninstall Test".to_string(),
+            TraceType::RegistryKey,
+            full_path.clone(),
+        )
+        .with_confidence(crate::modules::scanner::models::Confidence::High);
+
+        let results = clean_reviewed_traces(vec![trace], true)
+            .await
+            .unwrap_or_else(|error| panic!("reviewed cleanup: {error}"));
+        assert_eq!(results.len(), 1);
+        assert!(
+            results[0].success,
+            "卸载键残留应当被真实删除: {:?}",
+            results[0].error
+        );
+        let backup_id = results[0]
+            .backup_id
+            .as_deref()
+            .unwrap_or_else(|| panic!("missing backup id"))
+            .to_string();
+        assert!(
+            RegKey::predef(HKEY_CURRENT_USER)
+                .open_subkey(&subkey_path)
+                .is_err(),
+            "注册表键应当已被删除"
+        );
+
+        // 备份恢复必须能还原失效安装的卸载信息
+        let restore = restore_session(&backup_id)
+            .unwrap_or_else(|error| panic!("restore uninstall key: {error}"));
+        assert!(restore.success);
+        let restored = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(&subkey_path)
+            .unwrap_or_else(|error| panic!("restored key should exist: {error}"));
+        let display_name: String = restored
+            .get_value("DisplayName")
+            .unwrap_or_else(|error| panic!("read restored DisplayName: {error}"));
+        assert_eq!(display_name, "RustYu Uninstall Test");
+        drop(restored);
+        let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&subkey_path);
+
+        match previous {
+            Some(value) => std::env::set_var("RUST_YU_STORAGE_DIR", value),
+            None => std::env::remove_var("RUST_YU_STORAGE_DIR"),
+        }
+        let _ = fs::remove_dir_all(storage_root);
+    }
+
+    #[tokio::test]
     async fn reviewed_cleanup_rejects_protected_shared_area() {
         let _guard = TEST_STORAGE_ENV_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let storage_root = std::env::temp_dir().join(format!(
+            "rust-yu-protected-cleaner-storage-{}",
+            uuid::Uuid::new_v4()
+        ));
         let root = std::env::temp_dir().join(format!(
             "rust-yu-protected-cleaner-test-{}",
             uuid::Uuid::new_v4()
@@ -418,6 +498,10 @@ mod tests {
         fs::write(&target, b"shared shell data")
             .unwrap_or_else(|error| panic!("write protected fixture: {error}"));
 
+        // 被保护项虽然会被跳过，但备份准备阶段仍会创建会话；必须隔离存储，
+        // 否则测试会在用户真实的恢复中心留下垃圾会话。
+        let previous = std::env::var_os("RUST_YU_STORAGE_DIR");
+        std::env::set_var("RUST_YU_STORAGE_DIR", storage_root.join("storage"));
         let trace = Trace::new(
             "Xplorer".to_string(),
             TraceType::Shortcut,
@@ -433,6 +517,113 @@ mod tests {
         assert_eq!(results.len(), 1);
         assert!(!results[0].success);
         assert!(target.exists());
+        match previous {
+            Some(value) => std::env::set_var("RUST_YU_STORAGE_DIR", value),
+            None => std::env::remove_var("RUST_YU_STORAGE_DIR"),
+        }
         let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(storage_root);
+    }
+
+    #[tokio::test]
+    async fn reviewed_cleanup_backs_up_deletes_and_restores_muicache_values() {
+        let _guard = TEST_STORAGE_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let storage_root = std::env::temp_dir().join(format!(
+            "rust-yu-muicache-cleaner-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+        let subkey_path = format!(
+            r"Software\RustYuTest\{}\Microsoft\Windows\Shell\MuiCache",
+            uuid::Uuid::new_v4()
+        );
+        let (test_key, _) = RegKey::predef(HKEY_CURRENT_USER)
+            .create_subkey(&subkey_path)
+            .unwrap_or_else(|error| panic!("create muicache test key: {error}"));
+        let friendly_name = r"C:\Users\demo\AppData\Local\Clack Clack\clack-clack.exe.FriendlyAppName";
+        let company_name = r"C:\Users\demo\AppData\Local\Clack Clack\clack-clack.exe.ApplicationCompany";
+        let neighbor_name = r"C:\Program Files\OtherApp\other.exe.FriendlyAppName";
+        test_key
+            .set_value(friendly_name, &"Clack Clack")
+            .unwrap_or_else(|error| panic!("write friendly name: {error}"));
+        test_key
+            .set_value(company_name, &"mossling")
+            .unwrap_or_else(|error| panic!("write company name: {error}"));
+        test_key
+            .set_value(neighbor_name, &"Other App")
+            .unwrap_or_else(|error| panic!("write neighbor name: {error}"));
+        drop(test_key);
+
+        let previous = std::env::var_os("RUST_YU_STORAGE_DIR");
+        std::env::set_var("RUST_YU_STORAGE_DIR", storage_root.join("storage"));
+        let traces = vec![
+            Trace::new(
+                "Clack Clack".to_string(),
+                TraceType::RegistryValue,
+                format!(r"HKCU\{subkey_path}\{friendly_name}"),
+            )
+            .with_confidence(crate::modules::scanner::models::Confidence::High)
+            .with_related_path(r"C:\Users\demo\AppData\Local\Clack Clack".to_string()),
+            Trace::new(
+                "Clack Clack".to_string(),
+                TraceType::RegistryValue,
+                format!(r"HKCU\{subkey_path}\{company_name}"),
+            )
+            .with_confidence(crate::modules::scanner::models::Confidence::High)
+            .with_related_path(r"C:\Users\demo\AppData\Local\Clack Clack".to_string()),
+        ];
+
+        let results = clean_reviewed_traces(traces, true)
+            .await
+            .unwrap_or_else(|error| panic!("clean muicache traces: {error}"));
+        assert_eq!(results.len(), 2);
+        assert!(
+            results.iter().all(|item| item.success),
+            "MuiCache 两项残留都应成功备份并删除: {results:?}"
+        );
+        let backup_id = results[0]
+            .backup_id
+            .as_deref()
+            .unwrap_or_else(|| panic!("missing backup id"))
+            .to_string();
+
+        // 键本体与其他程序的值必须保留，只有 Clack Clack 两项被删除
+        let after_clean = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(&subkey_path)
+            .unwrap_or_else(|error| panic!("muicache key must remain: {error}"));
+        assert!(after_clean.get_raw_value(friendly_name).is_err());
+        assert!(after_clean.get_raw_value(company_name).is_err());
+        let neighbor_val: String = after_clean
+            .get_value(neighbor_name)
+            .unwrap_or_else(|error| panic!("neighbor value must remain: {error}"));
+        assert_eq!(neighbor_val, "Other App");
+        drop(after_clean);
+
+        // 备份恢复必须把两项 MuiCache 值原样还原
+        let restore = restore_session(&backup_id)
+            .unwrap_or_else(|error| panic!("restore muicache session: {error}"));
+        assert!(restore.success, "restore should succeed: {restore:?}");
+        let restored = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(&subkey_path)
+            .unwrap_or_else(|error| panic!("reopen muicache key: {error}"));
+        let restored_friendly: String = restored
+            .get_value(friendly_name)
+            .unwrap_or_else(|error| panic!("read restored friendly name: {error}"));
+        let restored_company: String = restored
+            .get_value(company_name)
+            .unwrap_or_else(|error| panic!("read restored company name: {error}"));
+        assert_eq!(restored_friendly, "Clack Clack");
+        assert_eq!(restored_company, "mossling");
+        drop(restored);
+
+        let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&subkey_path);
+        match previous {
+            Some(value) => std::env::set_var("RUST_YU_STORAGE_DIR", value),
+            None => std::env::remove_var("RUST_YU_STORAGE_DIR"),
+        }
+        let _ = fs::remove_dir_all(storage_root);
     }
 }

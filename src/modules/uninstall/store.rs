@@ -1,7 +1,8 @@
-use std::process::Command;
 
 use crate::modules::common::error::UninstallerError;
-use crate::modules::common::text::{build_powershell_script, decode_windows_output};
+use crate::modules::common::text::{
+    build_powershell_script, decode_windows_output, new_hidden_powershell_command,
+};
 use crate::modules::lister::models::InstalledProgram;
 use std::path::Path;
 
@@ -82,7 +83,7 @@ fn is_safe_package_identity(value: &str) -> bool {
 }
 
 fn package_full_name_from_family(package_family_name: &str) -> Result<String, UninstallerError> {
-    let output = Command::new("powershell")
+    let output = new_hidden_powershell_command()
         .args([
             "-NoProfile",
             "-Command",
@@ -117,7 +118,7 @@ fn extract_package_name_from_uninstall_string(command: &str) -> Option<String> {
 }
 
 fn is_package_present(package_full_name: &str) -> Result<bool, UninstallerError> {
-    let output = Command::new("powershell")
+    let output = new_hidden_powershell_command()
         .args([
             "-NoProfile",
             "-Command",
