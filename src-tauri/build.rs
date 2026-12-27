@@ -14,6 +14,7 @@ fn main() {
         "list_backup_sessions",
         "get_backup_session",
         "restore_backup_session",
+        "delete_backup_session",
         "plan_install_monitor",
         "start_install_monitor",
         "complete_install_monitor",

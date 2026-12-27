@@ -261,6 +261,12 @@
           "markdownDescription": "Enables the create_inventory_baseline command without any pre-configured scope."
         },
         {
+          "description": "Enables the delete_backup_session command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-delete-backup-session",
+          "markdownDescription": "Enables the delete_backup_session command without any pre-configured scope."
+        },
+        {
           "description": "Enables the delete_install_monitor command without any pre-configured scope.",
           "type": "string",
           "const": "allow-delete-install-monitor",
@@ -661,6 +667,12 @@
           "type": "string",
           "const": "deny-create-inventory-baseline",
           "markdownDescription": "Denies the create_inventory_baseline command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the delete_backup_session command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-delete-backup-session",
+          "markdownDescription": "Denies the delete_backup_session command without any pre-configured scope."
         },
         {
           "description": "Denies the delete_install_monitor command without any pre-configured scope.",

@@ -67,8 +67,14 @@ function makeJob(
   jobId: string,
   phase: UninstallJob["phase"],
   traces: Trace[] = [],
+  defaultSelectedIds: string[] = [],
+  cleanupResults: UninstallJob["cleanup_results"] = [],
 ): UninstallJobResponse {
   const completed = phase === "completed";
+  const cleanedCount = cleanupResults.filter((item) => item.success).length;
+  const freedBytes = cleanupResults
+    .filter((item) => item.success)
+    .reduce((sum, item) => sum + item.bytes_freed, 0);
   return {
     job: {
       snapshot: {
@@ -77,12 +83,13 @@ function makeJob(
         fingerprint: "test-fingerprint",
         route: "legacy",
         traces,
-        selected_trace_ids: [],
+        selected_trace_ids: defaultSelectedIds,
       },
       phase,
       next_sequence: 1,
       events: [],
-      residue_review: { traces, default_selected_ids: [] },
+      residue_review: { traces, default_selected_ids: defaultSelectedIds },
+      cleanup_results: cleanupResults,
       outcome: completed
         ? {
             success: true,
@@ -90,8 +97,8 @@ function makeJob(
             exit_code: 0,
             reboot_required: false,
             traces_found: traces.length,
-            traces_cleaned: 0,
-            bytes_freed: 0,
+            traces_cleaned: cleanedCount,
+            bytes_freed: freedBytes,
           }
         : null,
     },
@@ -104,28 +111,47 @@ describe("batch uninstall queue", () => {
     useBatchUninstallStore.getState().reset();
   });
 
-  it("runs each program through an independent job in serial order and skips residues", async () => {
+  it("automatically backs up and cleans high-confidence leftovers while keeping medium leftovers for review", async () => {
     const first = program("first");
     const second = program("second");
-    const firstTrace = makeTrace(first.name, "trace-first");
-    const jobs = new Map<string, number>();
+    const highTrace = makeTrace(first.name, "trace-high");
+    const mediumTrace: Trace = {
+      ...makeTrace(first.name, "trace-medium"),
+      path: `C:\\Users\\Demo\\AppData\\Local\\${first.name}\\profile.json`,
+      confidence: "medium",
+    };
 
     mockedInvoke.mockImplementation(async (command, args) => {
-      const payload = args as { request?: { program_id?: string; job_id?: string } } | undefined;
+      const payload = args as { request?: { program_id?: string; job_id?: string; selection?: { trace_ids: string[]; confirm: boolean } } } | undefined;
       if (command === "plan_uninstall") {
         const id = payload?.request?.program_id ?? "";
-        const jobId = `job-${id}`;
-        jobs.set(jobId, (jobs.get(jobId) ?? 0) + 1);
-        return makeJob(id === first.id ? first : second, jobId, "planned");
+        return makeJob(id === first.id ? first : second, `job-${id}`, "planned");
       }
       if (command === "execute_uninstall") {
         const jobId = payload?.request?.job_id ?? "";
         return jobId === "job-first"
-          ? makeJob(first, jobId, "awaiting_cleanup_confirmation", [firstTrace])
+          ? makeJob(first, jobId, "awaiting_cleanup_confirmation", [highTrace, mediumTrace], ["trace-high"])
           : makeJob(second, jobId, "completed");
       }
-      if (command === "finish_uninstall") {
-        return makeJob(first, payload?.request?.job_id ?? "job-first", "completed", [firstTrace]);
+      if (command === "clean_uninstall_residues") {
+        expect(payload?.request?.selection).toEqual({ trace_ids: ["trace-high"], confirm: true });
+        return makeJob(
+          first,
+          payload?.request?.job_id ?? "job-first",
+          "completed",
+          [highTrace, mediumTrace],
+          ["trace-high"],
+          [
+            {
+              trace_id: "trace-high",
+              path: highTrace.path,
+              success: true,
+              error: null,
+              bytes_freed: 2048,
+              backup_id: "backup-uuid-1",
+            },
+          ],
+        );
       }
       throw new Error(`unexpected command: ${command}`);
     });
@@ -135,13 +161,18 @@ describe("batch uninstall queue", () => {
     expect(mockedInvoke.mock.calls.map(([command]) => command)).toEqual([
       "plan_uninstall",
       "execute_uninstall",
-      "finish_uninstall",
+      "clean_uninstall_residues",
       "plan_uninstall",
       "execute_uninstall",
     ]);
-    expect(jobs.size).toBe(2);
-    expect(useBatchUninstallStore.getState().items.map((item) => item.status)).toEqual(["completed", "completed"]);
-    expect(useBatchUninstallStore.getState().items[0].traces_found).toBe(1);
+    const items = useBatchUninstallStore.getState().items;
+    expect(items.map((item) => item.status)).toEqual(["completed", "completed"]);
+    expect(items[0].traces_found).toBe(2);
+    expect(items[0].traces_cleaned).toBe(1);
+    expect(items[0].bytes_freed).toBe(2048);
+    expect(items[0].backup_session_ids).toEqual(["backup-uuid-1"]);
+    // 剩余未清理列表中必须只保留中置信度项，不能再混入已自动清理的高置信度项。
+    expect(items[0].traces.map((trace) => trace.id)).toEqual(["trace-medium"]);
     expect(useBatchUninstallStore.getState().active).toBe(false);
   });
 
@@ -304,19 +335,24 @@ describe("batch uninstall queue", () => {
           status: "completed",
           job_id: "job-first",
           job: null,
-          message: "已完成主体卸载，保留 2 项残留待审核",
+          message: null,
           error: null,
+          program_bytes: 1024,
           traces_found: 2,
+          traces_cleaned: 0,
           traces: [traceA, traceB],
           bytes_freed: 0,
+          backup_session_ids: [],
         },
       ],
     });
 
-    useBatchUninstallStore.getState().applyResidueCleanup(first.id, new Set(["trace-a"]), 2048);
+    useBatchUninstallStore.getState().applyResidueCleanup(first.id, new Set(["trace-a"]), 2048, ["backup-9"]);
     const updated = useBatchUninstallStore.getState().items[0];
-    expect(updated.traces_found).toBe(1);
+    expect(updated.traces_found).toBe(2);
+    expect(updated.traces_cleaned).toBe(1);
     expect(updated.traces.map((trace) => trace.id)).toEqual(["trace-b"]);
     expect(updated.bytes_freed).toBe(2048);
+    expect(updated.backup_session_ids).toEqual(["backup-9"]);
   });
 });

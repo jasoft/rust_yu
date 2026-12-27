@@ -80,6 +80,16 @@ pub async fn restore_backup_session(
         .map_err(CommandError::from)
 }
 
+/// 删除指定备份会话并释放空间；删除后该会话内的文件与注册表快照将无法再恢复。
+#[tauri::command]
+pub async fn delete_backup_session(session_id: String) -> Result<u64, CommandError> {
+    require_administrator()?;
+    tauri::async_runtime::spawn_blocking(move || backup::delete_session(&session_id))
+        .await
+        .map_err(|error| CommandError::new(format!("删除备份任务失败: {error}")))?
+        .map_err(CommandError::from)
+}
+
 #[cfg(test)]
 mod tests {
     use super::enrich_session_reasons;

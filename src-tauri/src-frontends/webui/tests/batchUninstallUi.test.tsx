@@ -348,4 +348,112 @@ describe("batch uninstall UI regressions", () => {
     await waitFor(() => expect(useBatchUninstallStore.getState().active).toBe(false));
     expect(useBatchUninstallStore.getState().items.map((item) => item.program.id)).toEqual(["reg-good"]);
   }, 20000);
+
+  it("shows uninstalled size, freed space, backup notice, and returns to batch modal after manual residue review", async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    const appA = makeProgram("reg-a", "Alpha App", { size: 5 * 1024 * 1024 });
+    const highTrace: Trace = {
+      id: "trace-high",
+      program_name: appA.name,
+      trace_type: "file",
+      path: "C:\\Program Files\\Alpha App\\leftover.log",
+      exists: true,
+      size: 2048,
+      confidence: "high",
+      description: "日志残留",
+    };
+    const medTrace: Trace = {
+      id: "trace-med",
+      program_name: appA.name,
+      trace_type: "appdata",
+      path: "C:\\Users\\Demo\\AppData\\Local\\Alpha App\\config.json",
+      exists: true,
+      size: 1024,
+      confidence: "medium",
+      description: "配置残留",
+    };
+
+    tauriMocks.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "list_programs") return { programs: [appA], cache: { hit: true, stale: false, cached_at: null } };
+      if (command === "warmup_program_metadata") return {};
+      if (command === "get_force_uninstall_context_menu") return false;
+      if (command === "get_force_uninstall_startup_target") return null;
+      if (command === "log_frontend_event") return null;
+      if (command === "list_backup_sessions") return [];
+      if (command === "plan_uninstall") return makeJob(appA, "job-reg-a", "planned");
+      if (command === "execute_uninstall") {
+        const res = makeJob(appA, "job-reg-a", "awaiting_cleanup_confirmation", [highTrace, medTrace]);
+        res.job.residue_review.default_selected_ids = ["trace-high"];
+        return res;
+      }
+      if (command === "clean_uninstall_residues") {
+        const res = makeJob(appA, "job-reg-a", "completed", [highTrace, medTrace]);
+        res.job.cleanup_results = [{
+          trace_id: "trace-high",
+          path: highTrace.path,
+          success: true,
+          error: null,
+          bytes_freed: 2048,
+          backup_id: "backup-1",
+        }];
+        res.job.outcome = {
+          success: true,
+          message: "卸载完成，已清理 1 项残留",
+          exit_code: 0,
+          reboot_required: false,
+          traces_found: 2,
+          traces_cleaned: 1,
+          bytes_freed: 2048,
+        };
+        return res;
+      }
+      if (command === "clean_traces") {
+        const req = (args as { options: { traces: Trace[] } }).options;
+        return req.traces.map((trace) => ({
+          trace_id: trace.id,
+          path: trace.path,
+          success: true,
+          error: null,
+          bytes_freed: trace.size ?? 0,
+          backup_id: "backup-2",
+        }));
+      }
+      return null;
+    });
+
+    const view = render(<App />);
+    await waitFor(() => expect(view.getAllByRole("checkbox").length).toBe(2));
+    fireEvent.click(view.getAllByRole("checkbox")[1]);
+    fireEvent.click(view.container.querySelector(".apps-batch-bar .batch-run")!);
+    await act(async () => {
+      fireEvent.click(view.container.querySelector(".batch-uninstall-modal footer .primary-button")!);
+    });
+    await waitFor(() => expect(view.container.querySelector('[data-testid="batch-outcome-summary"]')).toBeTruthy());
+
+    const summaryText = view.container.querySelector('[data-testid="batch-outcome-summary"]')?.textContent ?? "";
+    expect(summaryText).toContain("5.00 MB");
+    expect(summaryText).toContain("2.00 KB");
+    expect(summaryText).toContain("2 / 1 项");
+    expect(view.container.querySelector('[data-testid="batch-backup-notice"]')?.textContent).toContain("1 个备份会话");
+
+    // 点击审核残留，删完后点“返回批量结果”，不得跳出批量卸载弹窗
+    fireEvent.click(view.container.querySelector(".batch-residue-link.primary")!);
+    await waitFor(() => expect(view.container.querySelector('[data-testid="analysis-review"]')).toBeTruthy());
+    fireEvent.click(view.container.querySelector('[data-testid="analysis-review"] .trace-row input[type="checkbox"]')!);
+    fireEvent.click(view.container.querySelector('[data-testid="analysis-clean"]')!);
+    await waitFor(() => expect(view.container.querySelector('[data-testid="analysis-confirm-clean"]')).toBeTruthy());
+    await act(async () => {
+      fireEvent.click(view.container.querySelector('[data-testid="analysis-confirm-clean"]')!);
+    });
+    await waitFor(() => expect(view.container.querySelector('[data-testid="analysis-done"]')).toBeTruthy());
+    expect(view.container.querySelector('[data-testid="analysis-done"]')?.textContent).toContain("返回批量结果");
+
+    fireEvent.click(view.container.querySelector('[data-testid="analysis-done"]')!);
+    await waitFor(() => expect(view.container.querySelector(".batch-uninstall-modal")).toBeTruthy());
+    expect(view.container.querySelector('[data-testid="batch-backup-notice"]')?.textContent).toContain("2 个备份会话");
+
+    // 点击“前往备份与恢复”直达备份中心
+    fireEvent.click(view.container.querySelector('[data-testid="batch-open-backups"]')!);
+    await waitFor(() => expect(view.container.querySelector(".backup-center")).toBeTruthy());
+  }, 20000);
 });

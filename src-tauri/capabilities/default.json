@@ -18,6 +18,7 @@
     "allow-list-backup-sessions",
     "allow-get-backup-session",
     "allow-restore-backup-session",
+    "allow-delete-backup-session",
     "allow-plan-install-monitor",
     "allow-start-install-monitor",
     "allow-complete-install-monitor",

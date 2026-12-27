@@ -537,6 +537,7 @@ export type BatchUninstallItemStatus =
   | "queued"
   | "planning"
   | "running"
+  | "cleaning"
   | "completed"
   | "failed"
   | "cancelled";
@@ -548,9 +549,12 @@ export interface BatchUninstallItem {
   job: UninstallJob | null;
   message: string | null;
   error: string | null;
+  program_bytes: number;
   traces_found: number;
+  traces_cleaned: number;
   traces: Trace[];
   bytes_freed: number;
+  backup_session_ids: string[];
 }
 
 export interface CleanupSelection {

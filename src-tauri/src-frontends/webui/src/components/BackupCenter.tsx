@@ -1,17 +1,20 @@
 import { getLanguage, t } from "../i18n/index.ts";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   Archive,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Info,
   Loader2,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Trash2,
 } from "lucide-react";
 import { useBackupsStore } from "../stores/backups";
-import type { BackupSessionInfo, BackupSessionStatus } from "../types";
+import type { BackupItemKind, BackupItemState, BackupSession, BackupSessionInfo, BackupSessionStatus } from "../types";
 
 const isTauri = () => "__TAURI_INTERNALS__" in window;
 
@@ -20,6 +23,23 @@ const statusMeta: Record<BackupSessionStatus, { label: string; className: string
   partially_cleaned: { label: t("components.backupcenter.message_002"), className: "ready" },
   restored: { label: t("components.backupcenter.message_003"), className: "restored" },
   restore_failed: { label: t("components.backupcenter.message_004"), className: "failed" },
+};
+
+const kindLabel: Record<BackupItemKind, string> = {
+  file: t("backups.kind.file"),
+  directory: t("backups.kind.directory"),
+  registry_key: t("backups.kind.registry_key"),
+  registry_value: t("backups.kind.registry_value"),
+};
+
+const itemStateLabel: Record<BackupItemState, string> = {
+  ready: t("backups.item_state.ready"),
+  missing: t("backups.item_state.missing"),
+  backup_failed: t("backups.item_state.backup_failed"),
+  delete_succeeded: t("backups.item_state.delete_succeeded"),
+  delete_failed: t("backups.item_state.delete_failed"),
+  restored: t("backups.item_state.restored"),
+  restore_failed: t("backups.item_state.restore_failed"),
 };
 
 function formatBytes(bytes: number): string {
@@ -35,7 +55,22 @@ function formatDate(value: string): string {
 }
 
 export function BackupCenter() {
-  const { sessions, loading, restoringId, error, notice, load, restore, clearMessages } = useBackupsStore();
+  const {
+    sessions,
+    detailsById,
+    loading,
+    detailLoadingId,
+    restoringId,
+    deletingId,
+    error,
+    notice,
+    load,
+    loadDetail,
+    restore,
+    remove,
+    clearMessages,
+  } = useBackupsStore();
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     if (isTauri()) void load();
@@ -50,6 +85,24 @@ export function BackupCenter() {
     void restore(session.id);
   };
 
+  const handleDelete = (session: BackupSessionInfo) => {
+    if (!window.confirm(t("backups.delete.confirm", { value0: session.reason }))) return;
+    void remove(session.id);
+  };
+
+  const handleToggleDetails = (sessionId: string) => {
+    const nextExpanded = !expandedIds.has(sessionId);
+    setExpandedIds((current) => {
+      const next = new Set(current);
+      if (nextExpanded) next.add(sessionId);
+      else next.delete(sessionId);
+      return next;
+    });
+    if (nextExpanded && !detailsById[sessionId]) {
+      void loadDetail(sessionId);
+    }
+  };
+
   return (
     <section className="page backup-center">
       <div className="section-header backup-header">
@@ -57,7 +110,7 @@ export function BackupCenter() {
           <h1><Archive size={20} />{t("app.message_036")}</h1>
           <p>{t("components.backupcenter.message_007")}</p>
         </div>
-        <button type="button" className="icon-button" title={t("components.backupcenter.message_008")} onClick={() => void load()} disabled={!isTauri() || loading || restoringId !== null}>
+        <button type="button" className="icon-button" title={t("components.backupcenter.message_008")} onClick={() => void load()} disabled={!isTauri() || loading || restoringId !== null || deletingId !== null}>
           <RefreshCw className={loading ? "spinning" : ""} size={17} />
         </button>
       </div>
@@ -83,7 +136,20 @@ export function BackupCenter() {
               <div className="backup-empty"><Loader2 className="spinning" size={20} />{t("components.backupcenter.message_018")}</div>
             ) : sessions.length === 0 ? (
               <div className="backup-empty"><Archive size={27} /><strong>{t("components.backupcenter.message_019")}</strong><span>{t("components.backupcenter.message_020")}</span></div>
-            ) : sessions.map((session) => <BackupCard key={session.id} session={session} busy={restoringId === session.id} onRestore={() => handleRestore(session)} />)}
+            ) : sessions.map((session) => (
+              <BackupCard
+                key={session.id}
+                session={session}
+                detail={detailsById[session.id]}
+                expanded={expandedIds.has(session.id)}
+                detailLoading={detailLoadingId === session.id}
+                busy={restoringId === session.id}
+                deleting={deletingId === session.id}
+                onToggleDetails={() => handleToggleDetails(session.id)}
+                onRestore={() => handleRestore(session)}
+                onDelete={() => handleDelete(session)}
+              />
+            ))}
           </div>
         </>
       )}
@@ -91,8 +157,28 @@ export function BackupCenter() {
   );
 }
 
-// 会话压成单行：原型要求精简每张卡片里重复的说明文案，只保留名称、状态、时间与计数。
-function BackupCard({ session, busy, onRestore }: { session: BackupSessionInfo; busy: boolean; onRestore: () => void }) {
+// 会话默认压成单行，按需展开查看备份内的每个文件/注册表项，并支持恢复或删除。
+function BackupCard({
+  session,
+  detail,
+  expanded,
+  detailLoading,
+  busy,
+  deleting,
+  onToggleDetails,
+  onRestore,
+  onDelete,
+}: {
+  session: BackupSessionInfo;
+  detail?: BackupSession;
+  expanded: boolean;
+  detailLoading: boolean;
+  busy: boolean;
+  deleting: boolean;
+  onToggleDetails: () => void;
+  onRestore: () => void;
+  onDelete: () => void;
+}) {
   const status = statusMeta[session.status];
   const canRestore = session.restorable_count > 0 && session.status !== "restored";
   return (
@@ -111,13 +197,46 @@ function BackupCard({ session, busy, onRestore }: { session: BackupSessionInfo; 
             {" · "}{t("components.backupcenter.message_026")} {formatBytes(session.bytes)}
           </small>
         </div>
-        <button type="button" className="secondary-button compact-button" disabled={!canRestore || busy} onClick={onRestore}>
-          {busy ? <Loader2 className="spinning" size={13} /> : <RotateCcw size={13} />}
-          {busy ? t("components.backupcenter.message_031") : session.status === "restore_failed" ? t("components.backupcenter.message_032") : t("components.backupcenter.message_033")}
-        </button>
+        <div className="backup-card-actions">
+          <button type="button" className="secondary-button compact-button" disabled={busy || deleting} onClick={onToggleDetails}>
+            {expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+            {expanded ? t("backups.action.hide_details") : t("backups.action.show_details")}
+          </button>
+          <button type="button" className="secondary-button compact-button" disabled={!canRestore || busy || deleting} onClick={onRestore}>
+            {busy ? <Loader2 className="spinning" size={13} /> : <RotateCcw size={13} />}
+            {busy ? t("components.backupcenter.message_031") : session.status === "restore_failed" ? t("components.backupcenter.message_032") : t("components.backupcenter.message_033")}
+          </button>
+          <button type="button" className="secondary-button compact-button backup-delete-button" disabled={busy || deleting} onClick={onDelete}>
+            {deleting ? <Loader2 className="spinning" size={13} /> : <Trash2 size={13} />}
+            {deleting ? t("backups.action.deleting") : t("backups.action.delete")}
+          </button>
+        </div>
       </div>
       {session.failed_count > 0 && (
         <p className="backup-card-note"><AlertTriangle size={13} />{t("app.message_108")} {session.failed_count}  {t("app.message_167")} · {t("components.backupcenter.message_029")}</p>
+      )}
+      {expanded && (
+        <div className="backup-detail-panel">
+          {detailLoading ? (
+            <div className="backup-detail-status"><Loader2 className="spinning" size={14} />{t("backups.detail.loading")}</div>
+          ) : !detail || detail.items.length === 0 ? (
+            <div className="backup-detail-status">{t("backups.detail.empty")}</div>
+          ) : (
+            <div className="backup-detail-list">
+              {detail.items.map((item) => (
+                <div className="backup-detail-item" key={item.trace_id}>
+                  <span className={`backup-kind-badge ${item.kind}`}>{kindLabel[item.kind]}</span>
+                  <span className="backup-detail-copy">
+                    <code>{item.original_path}</code>
+                    {item.error && <em>{item.error}</em>}
+                  </span>
+                  <span className={`backup-item-state ${item.state}`}>{itemStateLabel[item.state]}</span>
+                  <b>{formatBytes(item.bytes)}</b>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       )}
     </article>
   );

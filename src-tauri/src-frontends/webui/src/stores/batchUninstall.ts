@@ -24,6 +24,7 @@ interface BatchUninstallState {
     programId: string,
     cleanedIds: ReadonlySet<string>,
     bytesFreed: number,
+    backupIds?: string[],
   ) => void;
   reset: () => void;
 }
@@ -55,10 +56,33 @@ function createItem(program: InstalledProgram): BatchUninstallItem {
     job: null,
     message: null,
     error: null,
+    program_bytes: program.size ?? program.estimated_size ?? 0,
     traces_found: 0,
+    traces_cleaned: 0,
     traces: [],
     bytes_freed: 0,
+    backup_session_ids: [],
   };
+}
+
+function extractBackupIds(job: UninstallJob): string[] {
+  const ids = new Set<string>();
+  for (const result of job.cleanup_results) {
+    if (result.backup_id) ids.add(result.backup_id);
+  }
+  return [...ids];
+}
+
+function computeRemainingTraces(job: UninstallJob) {
+  const cleanedIds = new Set(
+    job.cleanup_results.filter((result) => result.success).map((result) => result.trace_id),
+  );
+  // 后端在全部成功清理所选高置信度项后会直接进入 completed，
+  // snapshot.traces 中仍包含原候选列表，必须剔除已成功清理的项。
+  const source = job.residue_review.traces.length > 0
+    ? job.residue_review.traces
+    : job.snapshot.traces;
+  return source.filter((trace) => !cleanedIds.has(trace.id));
 }
 
 function jobMessage(job: UninstallJob): string {
@@ -110,10 +134,36 @@ export const useBatchUninstallStore = create<BatchUninstallState>((set, get) => 
   };
 
   const finishItemFromJob = (programId: string, job: UninstallJob, message?: string) => {
-    const traces = job.residue_review.traces;
+    const remaining = computeRemainingTraces(job);
     const outcome = job.outcome;
     const completed = job.phase === "completed";
-    const resolvedMessage = message ?? jobMessage(job);
+    const tracesCleaned = outcome?.traces_cleaned ?? job.cleanup_results.filter((r) => r.success).length;
+    const tracesFound = Math.max(
+      outcome?.traces_found ?? 0,
+      tracesCleaned + remaining.length,
+    );
+    const bytesFreed = outcome?.bytes_freed ?? job.cleanup_results
+      .filter((r) => r.success)
+      .reduce((sum, r) => sum + r.bytes_freed, 0);
+    const backupSessionIds = extractBackupIds(job);
+
+    let resolvedMessage = message ?? jobMessage(job);
+    if (completed && !message) {
+      if (tracesFound === 0) {
+        resolvedMessage = t("apps.batch.item_clean_zero");
+      } else if (tracesCleaned > 0 && remaining.length === 0) {
+        resolvedMessage = t("apps.batch.item_auto_cleaned_all", { value0: tracesCleaned });
+      } else if (tracesCleaned > 0 && remaining.length > 0) {
+        resolvedMessage = t("apps.batch.item_auto_cleaned_partial", {
+          value0: tracesFound,
+          value1: tracesCleaned,
+          value2: remaining.length,
+        });
+      } else {
+        resolvedMessage = t("stores.batchuninstall.message_008", { value0: remaining.length });
+      }
+    }
+
     patchItem(programId, {
       status: completed ? "completed" : "failed",
       job_id: job.snapshot.job_id,
@@ -121,9 +171,11 @@ export const useBatchUninstallStore = create<BatchUninstallState>((set, get) => 
       // 失败项仅将具体原因放在 error 字段，避免UI在同一行重复渲染两遍相同文本。
       message: completed ? resolvedMessage : null,
       error: completed ? null : resolvedMessage,
-      traces_found: outcome?.traces_found ?? traces.length,
-      traces,
-      bytes_freed: outcome?.bytes_freed ?? 0,
+      traces_found: tracesFound,
+      traces_cleaned: tracesCleaned,
+      traces: remaining,
+      bytes_freed: bytesFreed,
+      backup_session_ids: backupSessionIds,
     });
   };
 
@@ -216,29 +268,64 @@ export const useBatchUninstallStore = create<BatchUninstallState>((set, get) => 
       }
 
       if (job.phase === "awaiting_cleanup_confirmation") {
-        // 批量模式默认只执行原厂卸载器；残留不自动删除，明确记录后交给用户
-        // 逐项审核，避免批量操作放大低置信度误删。
-        patchItem(current.program.id, {
-          traces_found: job.residue_review.traces.length,
-          traces: job.residue_review.traces,
-          job,
-          message: t("stores.batchuninstall.message_008", { value0: job.residue_review.traces.length }),
-        });
-        try {
-          const finished = await invoke<UninstallJobResponse>("finish_uninstall", {
-            request: { job_id: job.snapshot.job_id },
+        // 批量模式自动化流水线：卸载 -> 扫描残留 -> 自动备份并清理高置信度非关键残留 -> 下一个。
+        // 后端 cleaner::clean_reviewed_traces 会在删除前强制完成可恢复备份并校验完整性；
+        // 中/低置信度与受保护项仍保留在汇总中，供用户需要时人工复核，不中断队列。
+        const totalFound = job.residue_review.traces.length;
+        const autoCleanIds = job.residue_review.default_selected_ids;
+
+        if (!get().cancelRequested && autoCleanIds.length > 0) {
+          patchItem(current.program.id, {
+            status: "cleaning",
+            traces_found: totalFound,
+            traces: job.residue_review.traces,
+            job,
+            message: t("apps.batch.auto_cleaning", { value0: totalFound, value1: autoCleanIds.length }),
           });
-          job = finished.job;
-        } catch (error) {
-          set({ currentJobId: null });
-          const details = describeError(error);
-          if (details.code === "job_conflict") {
-            pauseForConflict(current.program.id, details);
-            return;
+          try {
+            const cleaned = await invoke<UninstallJobResponse>("clean_uninstall_residues", {
+              request: {
+                job_id: job.snapshot.job_id,
+                selection: { trace_ids: autoCleanIds, confirm: true },
+              },
+            });
+            job = cleaned.job;
+          } catch (error) {
+            set({ currentJobId: null });
+            const details = describeError(error);
+            if (details.code === "job_conflict") {
+              pauseForConflict(current.program.id, details);
+              return;
+            }
+            await dismissJobQuietly(job.snapshot.job_id);
+            patchItem(current.program.id, { status: "failed", message: null, error: details.message });
+            continue;
           }
-          await dismissJobQuietly(job.snapshot.job_id);
-          patchItem(current.program.id, { status: "failed", message: null, error: details.message });
-          continue;
+        }
+
+        if (job.phase === "awaiting_cleanup_confirmation") {
+          patchItem(current.program.id, {
+            traces_found: Math.max(totalFound, job.residue_review.traces.length),
+            traces: computeRemainingTraces(job),
+            job,
+            message: t("stores.batchuninstall.message_008", { value0: computeRemainingTraces(job).length }),
+          });
+          try {
+            const finished = await invoke<UninstallJobResponse>("finish_uninstall", {
+              request: { job_id: job.snapshot.job_id },
+            });
+            job = finished.job;
+          } catch (error) {
+            set({ currentJobId: null });
+            const details = describeError(error);
+            if (details.code === "job_conflict") {
+              pauseForConflict(current.program.id, details);
+              return;
+            }
+            await dismissJobQuietly(job.snapshot.job_id);
+            patchItem(current.program.id, { status: "failed", message: null, error: details.message });
+            continue;
+          }
         }
       }
 
@@ -301,20 +388,27 @@ export const useBatchUninstallStore = create<BatchUninstallState>((set, get) => 
       }
     },
 
-    applyResidueCleanup: (programId, cleanedIds, bytesFreed) => {
+    applyResidueCleanup: (programId, cleanedIds, bytesFreed, backupIds = []) => {
       set((state) => ({
         items: state.items.map((item) => {
           if (item.program.id !== programId) return item;
           const remainingTraces = item.traces.filter((trace) => !cleanedIds.has(trace.id));
           const removedCount = item.traces.length - remainingTraces.length;
+          const totalCleaned = item.traces_cleaned + removedCount;
+          const mergedBackups = [...new Set([...item.backup_session_ids, ...backupIds])];
           return {
             ...item,
             traces: remainingTraces,
-            traces_found: remainingTraces.length,
+            traces_cleaned: totalCleaned,
+            backup_session_ids: mergedBackups,
             bytes_freed: item.bytes_freed + bytesFreed,
             message: remainingTraces.length > 0
-              ? t("apps.batch.residues_cleaned", { value0: removedCount, value1: remainingTraces.length })
-              : t("stores.batchuninstall.message_002"),
+              ? t("apps.batch.item_auto_cleaned_partial", {
+                  value0: item.traces_found,
+                  value1: totalCleaned,
+                  value2: remainingTraces.length,
+                })
+              : t("apps.batch.item_auto_cleaned_all", { value0: totalCleaned }),
           };
         }),
       }));

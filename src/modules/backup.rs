@@ -576,6 +576,38 @@ pub fn get_session(session_id: &str) -> Result<BackupSession, UninstallerError> 
     load_session(session_id)
 }
 
+/// 删除指定的备份会话目录，释放备份占用空间。
+///
+/// 校验 UUID、目录联接，并先获取操作锁与会话清单锁，确保不能误删正在执行
+/// 清理或恢复的备份会话，也不能穿越到 backups 根目录之外。
+pub fn delete_session(session_id: &str) -> Result<u64, UninstallerError> {
+    let session_dir = session_directory(session_id)?;
+    let root = backup_root()?;
+    atomic_file::validate_directory_chain(&root)?;
+    let metadata = match fs::symlink_metadata(&session_dir) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(UninstallerError::NotFound("备份会话不存在".to_string()));
+        }
+        Err(error) => return Err(UninstallerError::FileSystem(error)),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(UninstallerError::PermissionDenied(
+            "拒绝删除非普通备份目录或目录联接".to_string(),
+        ));
+    }
+
+    let operation_lock = acquire_operation(session_id)?;
+    let session_lock = SessionLock::acquire(&session_dir)?;
+    let freed_bytes = filesystem_stats(&session_dir).map(|stats| stats.bytes).unwrap_or(0);
+    // Windows 上持有的锁文件句柄会阻止删除自身所在目录，必须先显式释放锁句柄。
+    // 锁文件校验已经在上方完成，这里只移除当前会话目录。
+    drop(session_lock);
+    drop(operation_lock);
+    fs::remove_dir_all(&session_dir)?;
+    Ok(freed_bytes)
+}
+
 /// 恢复一个会话；已经验证恢复的项目会跳过，失败项目可重复调用本函数重试。
 pub fn restore_session(session_id: &str) -> Result<BackupRestoreResult, UninstallerError> {
     // 锁顺序固定为操作锁 → 清单事务锁；清理也遵循此顺序，禁止交错改数据。
@@ -3159,6 +3191,51 @@ mod tests {
         assert_eq!(entry_count, 0, "失败时不应遗留空的孤儿备份会话目录");
 
         let _ = fs::remove_dir(&link);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn delete_session_removes_directory_and_rejects_invalid_id() {
+        use super::{delete_session, session_directory};
+        let _guard = TEST_STORAGE_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let base = std::env::temp_dir().join(format!(
+            "rust-yu-backup-delete-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let storage_root = base.join("storage");
+        let target_file = base.join("leftover.log");
+        fs::create_dir_all(&storage_root).expect("create storage root");
+        fs::write(&target_file, b"delete backup payload").expect("write target file");
+
+        let previous = std::env::var_os("RUST_YU_STORAGE_DIR");
+        std::env::set_var("RUST_YU_STORAGE_DIR", &storage_root);
+
+        let trace = Trace::new(
+            "DeleteTestApp".to_string(),
+            TraceType::File,
+            target_file.to_string_lossy().into_owned(),
+        );
+        let preparation = prepare_for_traces(&[trace], "DeleteTestApp · 卸载残留清理")
+            .expect("prepare backup")
+            .expect("backup preparation should exist");
+        let session_id = preparation.session_id().to_string();
+        let dir = session_directory(&session_id).expect("session dir");
+        assert!(dir.exists());
+        assert_eq!(list_sessions().expect("list sessions").len(), 1);
+
+        assert!(delete_session("../escape").is_err());
+
+        let freed = delete_session(&session_id).expect("delete valid backup session");
+        assert!(freed >= b"delete backup payload".len() as u64);
+        assert!(!dir.exists());
+        assert!(list_sessions().expect("list sessions after delete").is_empty());
+
+        match previous {
+            Some(value) => std::env::set_var("RUST_YU_STORAGE_DIR", value),
+            None => std::env::remove_var("RUST_YU_STORAGE_DIR"),
+        }
         let _ = fs::remove_dir_all(&base);
     }
 }

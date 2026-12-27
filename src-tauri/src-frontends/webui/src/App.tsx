@@ -752,7 +752,14 @@ export default function App() {
         const bytesFreed = results
           .filter((item) => item.success)
           .reduce((sum, item) => sum + item.bytes_freed, 0);
-        useBatchUninstallStore.getState().applyResidueCleanup(reviewingBatchProgramId, cleanedIds, bytesFreed);
+        const backupIds = [...new Set(
+          results
+            .map((item) => item.backup_id)
+            .filter((id): id is string => Boolean(id)),
+        )];
+        useBatchUninstallStore
+          .getState()
+          .applyResidueCleanup(reviewingBatchProgramId, cleanedIds, bytesFreed, backupIds);
       }
       // 必须同步写入本地 cleanResults，否则完成页始终按空数组渲染成“未清理任何项目”，
       // 掩盖真实的清理失败原因（例如备份失败或权限错误）。
@@ -832,6 +839,7 @@ export default function App() {
 
   const exitUninstallFlow = () => {
     const jobId = useProgramsStore.getState().uninstallJob?.snapshot.job_id;
+    const returnToBatch = Boolean(reviewingBatchProgramId);
     if (isTauriRuntime() && jobId) {
       void dismissUninstall(jobId);
     }
@@ -852,6 +860,8 @@ export default function App() {
     // 卸载流程中的失败信息只属于流程本身；返回列表后必须清空，
     // 否则列表会因为残留 error 被替换成错误占位、看不到任何程序。
     clearError();
+    // 从批量卸载结果进入残留审核时，完成或关闭后必须回到批量汇总页，不能跳出批量流程。
+    if (returnToBatch) setBatchOpen(true);
   };
 
   const exitAnalysisFlow = () => exitUninstallFlow();
@@ -988,6 +998,7 @@ export default function App() {
                       results={cleanResults}
                       traces={traces}
                       logs={logs}
+                      doneLabel={reviewingBatchProgramId ? t("apps.batch.back_to_batch") : undefined}
                       onDone={exitAnalysisFlow}
                     />
                   )}
@@ -1057,6 +1068,10 @@ export default function App() {
         onResume={() => void resumeBatchUninstall()}
         onCancel={cancelBatchQueue}
         onReviewResidues={reviewBatchResidues}
+        onOpenBackups={() => {
+          setBatchOpen(false);
+          setActiveNav("backups");
+        }}
         onClose={closeBatchUninstall}
       />}
       {forceOpen && <ForceUninstallModal
@@ -1831,6 +1846,7 @@ function BatchUninstallModal({
   onResume,
   onCancel,
   onReviewResidues,
+  onOpenBackups,
   onClose,
 }: {
   selectedPrograms: InstalledProgram[];
@@ -1843,21 +1859,31 @@ function BatchUninstallModal({
   onResume: () => void;
   onCancel: () => void;
   onReviewResidues: (item: BatchUninstallItem) => void;
+  onOpenBackups: () => void;
   onClose: () => void;
 }) {
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const started = items.length > 0;
   const runnableCount = selectedPrograms.filter((program) => hasUsableUninstallCommand(program)).length;
   const brokenCount = selectedPrograms.length - runnableCount;
-  const running = items.filter((item) => item.status === "planning" || item.status === "running").length;
+  const running = items.filter((item) => item.status === "planning" || item.status === "running" || item.status === "cleaning").length;
   const queued = items.filter((item) => item.status === "queued").length;
   const completed = items.filter((item) => item.status === "completed").length;
   const failed = items.filter((item) => item.status === "failed").length;
   const cancelled = items.filter((item) => item.status === "cancelled").length;
+  const finished = started && !active && !paused;
+  const uninstalledBytes = items
+    .filter((item) => item.status === "completed")
+    .reduce((sum, item) => sum + (item.program_bytes ?? 0), 0);
+  const freedBytes = items.reduce((sum, item) => sum + item.bytes_freed, 0);
+  const totalTracesFound = items.reduce((sum, item) => sum + item.traces_found, 0);
+  const totalTracesCleaned = items.reduce((sum, item) => sum + item.traces_cleaned, 0);
+  const backupSessionCount = new Set(items.flatMap((item) => item.backup_session_ids)).size;
   const statusLabel = {
     queued: t("app.message_154"),
     planning: t("app.message_155"),
     running: t("app.message_156"),
+    cleaning: t("apps.batch.status_cleaning"),
     completed: t("app.message_133"),
     failed: t("app.message_108"),
     cancelled: t("app.message_159"),
@@ -1902,6 +1928,38 @@ function BatchUninstallModal({
           <div><strong className="orange">{failed}</strong><small>{t("app.message_108")}</small></div>
           <div><strong className="muted">{queued + cancelled}</strong><small>{t("app.message_173")}</small></div>
         </div>
+        {finished && (
+          <>
+            <div className="batch-outcome-banner" data-testid="batch-outcome-summary">
+              <div className="batch-outcome-card">
+                <span>{t("apps.batch.summary_uninstalled_size")}</span>
+                <strong>{formatBytes(uninstalledBytes)}</strong>
+                <small>{t("apps.batch.summary_apps_done", { value0: completed, value1: items.length })}</small>
+              </div>
+              <div className="batch-outcome-card">
+                <span>{t("apps.batch.summary_freed_space")}</span>
+                <strong>{formatBytes(freedBytes)}</strong>
+                <small>{t("app.message_211")}</small>
+              </div>
+              <div className="batch-outcome-card">
+                <span>{t("apps.batch.summary_residues")}</span>
+                <strong>{t("apps.batch.summary_residues_value", { value0: totalTracesFound, value1: totalTracesCleaned })}</strong>
+                <small>{t("apps.batch.toggle_residues", { value0: Math.max(0, totalTracesFound - totalTracesCleaned) })}</small>
+              </div>
+            </div>
+            <div className="batch-backup-notice" data-testid="batch-backup-notice">
+              <ShieldCheck size={17} />
+              <span>
+                {backupSessionCount > 0
+                  ? t("apps.batch.backup_notice_with_count", { value0: backupSessionCount })
+                  : t("apps.batch.backup_notice_general")}
+              </span>
+              <button type="button" data-testid="batch-open-backups" onClick={onOpenBackups}>
+                {t("apps.batch.open_backups")}
+              </button>
+            </div>
+          </>
+        )}
         {error && <div className="batch-error"><TriangleAlert size={15} /><span>{error}</span></div>}
         <div className="batch-list">{items.map((item) => {
           const expanded = expandedIds.has(item.program.id);
@@ -1929,7 +1987,7 @@ function BatchUninstallModal({
                     )}
                   </div>
                 ) : (
-                  <b>{item.traces_found > 0 ? t("app.message_175", { value0: item.traces_found }) : item.status === "completed" ? t("app.message_176") : ""}</b>
+                  <b>{item.traces_cleaned > 0 ? t("apps.batch.item_auto_cleaned_all", { value0: item.traces_cleaned }) : item.traces_found > 0 ? t("app.message_175", { value0: item.traces_found }) : item.status === "completed" ? t("app.message_176") : ""}</b>
                 )}
               </div>
               {expanded && hasReviewableTraces && (
@@ -2655,12 +2713,14 @@ function AnalysisCompleteStage({
   results,
   traces,
   logs,
+  doneLabel,
   onDone,
 }: {
   programName: string;
   results: CleanResult[];
   traces: Trace[];
   logs: string[];
+  doneLabel?: string;
   onDone: () => void;
 }) {
   const succeeded = results.filter((result) => result.success);
@@ -2724,7 +2784,7 @@ function AnalysisCompleteStage({
         <div className="log-content report-log">{(logs.length > 0 ? logs.slice(-8) : [t("analysis.complete.no_logs")]).map((log, index) => <div key={`${log}-${index}`}>{log}</div>)}</div>
       </div>
       <div className="complete-actions">
-        <button data-testid="analysis-done" className="primary-button" onClick={onDone}><Check size={16} />{t("app.message_106")}</button>
+        <button data-testid="analysis-done" className="primary-button" onClick={onDone}><Check size={16} />{doneLabel ?? t("app.message_106")}</button>
       </div>
     </div>
   );
