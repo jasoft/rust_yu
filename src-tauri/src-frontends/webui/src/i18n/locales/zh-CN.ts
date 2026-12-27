@@ -1279,6 +1279,17 @@ const zhCN = {
   "plugins.tag.running": "浏览器正在运行",
   "plugins.tag.safe": "可安全清理",
   "uninstall.action.close_wizard": "关闭向导",
+  "settings.shortcut_menu.title": "桌面快捷方式右键菜单",
+  "settings.shortcut_menu.description": "在系统桌面或文件夹右键点击 .lnk 快捷方式时添加“用 Rust Yu 卸载”入口，无需预先启动 Rust Yu。",
+  "settings.shortcut_menu.enabled": "已启用",
+  "settings.shortcut_menu.disabled": "已关闭",
+  "settings.shortcut_menu.note": "仅写入当前用户注册表（HKCU\\Software\\Classes\\lnkfile）；Windows 11 中会显示在“显示更多选项”菜单内，关闭时会删除 Rust Yu 创建的菜单项。",
+  "shortcut.uninstall.resolving": "正在解析快捷方式并定位对应应用…",
+  "shortcut.uninstall.direct_banner": "已通过快捷方式直接定位：{value0}",
+  "shortcut.uninstall.search_banner": "未能从快捷方式指向的文件唯一定位应用，已按文件名搜索“{value0}”。",
+  "shortcut.uninstall.search_banner_ambiguous": "快捷方式目标路径匹配到 {value0} 个候选应用，已按文件名搜索“{value1}”供你选择。",
+  "shortcut.uninstall.error_banner": "无法解析快捷方式：{value0}",
+  "shortcut.uninstall.dismiss": "关闭提示",
 } as const;
 
 export default zhCN;

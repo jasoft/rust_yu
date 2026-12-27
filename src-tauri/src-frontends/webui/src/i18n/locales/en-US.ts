@@ -1279,6 +1279,17 @@ const enUS = {
   "plugins.tag.running": "Browser is running",
   "plugins.tag.safe": "Safe to clean",
   "uninstall.action.close_wizard": "Close wizard",
+  "settings.shortcut_menu.title": "Desktop shortcut context menu",
+  "settings.shortcut_menu.description": "Adds an \"Uninstall with Rust Yu\" entry when right-clicking a .lnk shortcut on the desktop or in Explorer, without needing Rust Yu open beforehand.",
+  "settings.shortcut_menu.enabled": "Enabled",
+  "settings.shortcut_menu.disabled": "Disabled",
+  "settings.shortcut_menu.note": "Writes only to the current user registry (HKCU\\Software\\Classes\\lnkfile). On Windows 11 it appears under \"Show more options\", and turning it off removes the entry created by Rust Yu.",
+  "shortcut.uninstall.resolving": "Resolving shortcut and locating the installed app…",
+  "shortcut.uninstall.direct_banner": "Matched directly from shortcut: {value0}",
+  "shortcut.uninstall.search_banner": "Could not uniquely match the shortcut target file; searching by filename \"{value0}\".",
+  "shortcut.uninstall.search_banner_ambiguous": "The shortcut target matched {value0} installed apps; searching by filename \"{value1}\" so you can choose.",
+  "shortcut.uninstall.error_banner": "Could not resolve shortcut: {value0}",
+  "shortcut.uninstall.dismiss": "Dismiss notice",
 } as const;
 
 export default enUS;

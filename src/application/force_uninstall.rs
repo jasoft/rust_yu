@@ -452,32 +452,18 @@ fn resolve_target(
 }
 
 fn resolve_shortcut_target(path: &Path) -> Result<PathBuf, UninstallError> {
-    let escaped_path = path.to_string_lossy().replace('\'', "''");
-    let script = format!(
-        "$shell = New-Object -ComObject WScript.Shell; $shortcut = $shell.CreateShortcut('{escaped_path}'); $shortcut.TargetPath"
-    );
-    let output = crate::modules::common::text::new_hidden_powershell_command()
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .output()
-        .map_err(|error| {
-            UninstallError::new(
-                UninstallErrorCode::ForceTargetInvalid,
-                format!("无法读取快捷方式目标: {error}"),
-            )
-        })?;
-    if !output.status.success() {
-        return Err(UninstallError::new(
+    let info = crate::modules::common::shortcut::parse_shortcut(path).map_err(|error| {
+        UninstallError::new(
             UninstallErrorCode::ForceTargetInvalid,
-            "无法读取快捷方式目标，请改用程序目录或 EXE 路径",
-        ));
-    }
-    let target = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if target.is_empty() {
-        return Err(UninstallError::new(
+            format!("无法读取快捷方式目标，请改用程序目录或 EXE 路径: {error}"),
+        )
+    })?;
+    let target = info.target_path.ok_or_else(|| {
+        UninstallError::new(
             UninstallErrorCode::ForceTargetInvalid,
             "快捷方式没有可解析的程序目标",
-        ));
-    }
+        )
+    })?;
     canonicalize_path(Path::new(&target)).map_err(|error| {
         UninstallError::new(
             UninstallErrorCode::ForceTargetNotFound,
@@ -487,18 +473,9 @@ fn resolve_shortcut_target(path: &Path) -> Result<PathBuf, UninstallError> {
 }
 
 fn canonicalize_path(path: &Path) -> std::io::Result<PathBuf> {
-    Ok(strip_extended_prefix(fs::canonicalize(path)?))
-}
-
-fn strip_extended_prefix(path: PathBuf) -> PathBuf {
-    let value = path.to_string_lossy();
-    if value.len() >= 8 && value[..8].eq_ignore_ascii_case("\\\\?\\UNC\\") {
-        return PathBuf::from(format!("\\\\{}", &value[8..]));
-    }
-    if value.len() >= 4 && value[..4].eq_ignore_ascii_case("\\\\?\\") {
-        return PathBuf::from(&value[4..]);
-    }
-    path
+    Ok(crate::modules::scanner::scope::strip_extended_prefix(
+        &fs::canonicalize(path)?,
+    ))
 }
 
 fn validate_target_root(root: &Path) -> Result<(), UninstallError> {

@@ -20,9 +20,14 @@ pub enum InternalArgs {
         path: String,
         portable: bool,
     },
+    UninstallShortcut {
+        path: String,
+        portable: bool,
+    },
     ElevatedEntry {
         repair_launch_task: bool,
         force_target: Option<String>,
+        shortcut_target: Option<String>,
         portable: bool,
     },
     RemoveLaunchTasks,
@@ -33,6 +38,7 @@ impl InternalArgs {
         match self {
             Self::Normal { portable }
             | Self::ForceUninstall { portable, .. }
+            | Self::UninstallShortcut { portable, .. }
             | Self::ElevatedEntry { portable, .. } => *portable,
             Self::RemoveLaunchTasks => false,
         }
@@ -42,13 +48,16 @@ impl InternalArgs {
         match self {
             Self::Normal { .. } => Self::Normal { portable },
             Self::ForceUninstall { path, .. } => Self::ForceUninstall { path, portable },
+            Self::UninstallShortcut { path, .. } => Self::UninstallShortcut { path, portable },
             Self::ElevatedEntry {
                 repair_launch_task,
                 force_target,
+                shortcut_target,
                 ..
             } => Self::ElevatedEntry {
                 repair_launch_task,
                 force_target,
+                shortcut_target,
                 portable,
             },
             Self::RemoveLaunchTasks => Self::RemoveLaunchTasks,
@@ -77,6 +86,7 @@ pub fn parse_internal_args(args: &[String]) -> Result<InternalArgs, ElevationErr
     let mut repair = false;
     let mut remove_tasks = false;
     let mut force_target = None;
+    let mut shortcut_target = None;
     let mut portable = false;
     let mut arguments = args.iter().skip(1);
     while let Some(arg) = arguments.next() {
@@ -105,6 +115,27 @@ pub fn parse_internal_args(args: &[String]) -> Result<InternalArgs, ElevationErr
                 }
                 force_target = Some(path.clone());
             }
+            "--uninstall-shortcut" => {
+                if shortcut_target.is_some() {
+                    return Err(ElevationError::new(
+                        ElevationErrorCode::ElevationLaunchFailed,
+                        "快捷方式卸载入口只能接收一个目标路径",
+                    ));
+                }
+                let path = arguments.next().ok_or_else(|| {
+                    ElevationError::new(
+                        ElevationErrorCode::ElevationLaunchFailed,
+                        "快捷方式卸载入口缺少目标路径",
+                    )
+                })?;
+                if path.is_empty() || path.starts_with('-') {
+                    return Err(ElevationError::new(
+                        ElevationErrorCode::ElevationLaunchFailed,
+                        "快捷方式卸载入口的目标路径无效",
+                    ));
+                }
+                shortcut_target = Some(path.clone());
+            }
             "--remove-launch-tasks" => remove_tasks = true,
             _ => {
                 return Err(ElevationError::new(
@@ -114,7 +145,14 @@ pub fn parse_internal_args(args: &[String]) -> Result<InternalArgs, ElevationErr
             }
         }
     }
-    if remove_tasks && (elevated || force_target.is_some() || portable) {
+    if force_target.is_some() && shortcut_target.is_some() {
+        return Err(ElevationError::new(
+            ElevationErrorCode::ElevationLaunchFailed,
+            "不能同时指定强制卸载与快捷方式卸载入口",
+        ));
+    }
+    if remove_tasks && (elevated || force_target.is_some() || shortcut_target.is_some() || portable)
+    {
         return Err(ElevationError::new(
             ElevationErrorCode::ElevationLaunchFailed,
             "维护模式参数不能与管理员入口参数同时使用",
@@ -126,10 +164,13 @@ pub fn parse_internal_args(args: &[String]) -> Result<InternalArgs, ElevationErr
         InternalArgs::ElevatedEntry {
             repair_launch_task: repair,
             force_target,
+            shortcut_target,
             portable,
         }
     } else if let Some(path) = force_target {
         InternalArgs::ForceUninstall { path, portable }
+    } else if let Some(path) = shortcut_target {
+        InternalArgs::UninstallShortcut { path, portable }
     } else {
         InternalArgs::Normal { portable }
     })
@@ -233,6 +274,14 @@ pub fn run_startup_bootstrap() -> bool {
         InternalArgs::ElevatedEntry { force_target, .. } => force_target.clone(),
         _ => None,
     };
+    let shortcut_target = match &parsed {
+        InternalArgs::UninstallShortcut { path, .. } => Some(path.clone()),
+        InternalArgs::ElevatedEntry {
+            shortcut_target, ..
+        } => shortcut_target.clone(),
+        _ => None,
+    };
+    let has_context_target = force_target.is_some() || shortcut_target.is_some();
     let portable = parsed.is_portable();
     let action = decide_bootstrap(debug_build, parsed, token, install_path_safe, task);
     match action {
@@ -247,7 +296,7 @@ pub fn run_startup_bootstrap() -> bool {
             }
             // 右键入口必须能在已有主窗口旁打开独立的目标审查窗口；
             // 该窗口仍只执行计划、二次校验和用户确认的路径。
-            if force_target.is_some() {
+            if has_context_target {
                 return true;
             }
             match SingleInstanceGuard::acquire() {
@@ -264,8 +313,13 @@ pub fn run_startup_bootstrap() -> bool {
             }
         }
         BootstrapAction::RunExistingTaskAndExit => {
-            if force_target.is_some() {
-                match launch_with_runas(&executable, force_target.as_deref(), portable) {
+            if has_context_target {
+                match launch_with_runas(
+                    &executable,
+                    force_target.as_deref(),
+                    shortcut_target.as_deref(),
+                    portable,
+                ) {
                     Ok(()) => false,
                     Err(error) => show_startup_error(error),
                 }
@@ -277,7 +331,12 @@ pub fn run_startup_bootstrap() -> bool {
             }
         }
         BootstrapAction::RelaunchWithUacAndExit => {
-            match launch_with_runas(&executable, force_target.as_deref(), portable) {
+            match launch_with_runas(
+                &executable,
+                force_target.as_deref(),
+                shortcut_target.as_deref(),
+                portable,
+            ) {
                 Ok(()) => false,
                 Err(error) => show_startup_error(error),
             }
@@ -293,6 +352,7 @@ pub fn run_startup_bootstrap() -> bool {
 fn launch_with_runas(
     executable: &PathBuf,
     force_target: Option<&str>,
+    shortcut_target: Option<&str>,
     portable: bool,
 ) -> Result<(), ElevationError> {
     use std::os::windows::ffi::OsStrExt;
@@ -311,6 +371,10 @@ fn launch_with_runas(
     }
     if let Some(target) = force_target {
         parameter_text.push_str(" --force-uninstall ");
+        parameter_text.push_str(&quote_windows_argument(target));
+    }
+    if let Some(target) = shortcut_target {
+        parameter_text.push_str(" --uninstall-shortcut ");
         parameter_text.push_str(&quote_windows_argument(target));
     }
     let parameters = windows_string(&parameter_text);
@@ -337,6 +401,7 @@ fn launch_with_runas(
 fn launch_with_runas(
     _executable: &PathBuf,
     _force_target: Option<&str>,
+    _shortcut_target: Option<&str>,
     _portable: bool,
 ) -> Result<(), ElevationError> {
     Err(ElevationError::new(
@@ -541,6 +606,7 @@ mod tests {
                 InternalArgs::ElevatedEntry {
                     repair_launch_task: false,
                     force_target: None,
+                    shortcut_target: None,
                     portable: false,
                 },
                 admin(false),
@@ -563,6 +629,7 @@ mod tests {
             InternalArgs::ElevatedEntry {
                 repair_launch_task: true,
                 force_target: None,
+                shortcut_target: None,
                 portable: false,
             }
         );
@@ -599,9 +666,60 @@ mod tests {
             InternalArgs::ElevatedEntry {
                 repair_launch_task: false,
                 force_target: Some("C:\\Demo.exe".to_string()),
+                shortcut_target: None,
                 portable: true,
             }
         );
+    }
+
+    #[test]
+    fn shortcut_uninstall_target_is_preserved_and_mutually_exclusive() {
+        let args = vec![
+            "RustYu.exe".to_string(),
+            "--uninstall-shortcut".to_string(),
+            "C:\\Users\\demo\\Desktop\\Demo App.lnk".to_string(),
+        ];
+        assert_eq!(
+            parse_internal_args(&args).expect("快捷方式卸载入口应可解析"),
+            InternalArgs::UninstallShortcut {
+                path: "C:\\Users\\demo\\Desktop\\Demo App.lnk".to_string(),
+                portable: false,
+            }
+        );
+
+        let elevated_args = vec![
+            "RustYu.exe".to_string(),
+            "--portable".to_string(),
+            "--elevated-entry".to_string(),
+            "--uninstall-shortcut".to_string(),
+            "C:\\Users\\demo\\Desktop\\Demo App.lnk".to_string(),
+        ];
+        assert_eq!(
+            parse_internal_args(&elevated_args).expect("提权快捷方式入口应可解析"),
+            InternalArgs::ElevatedEntry {
+                repair_launch_task: false,
+                force_target: None,
+                shortcut_target: Some("C:\\Users\\demo\\Desktop\\Demo App.lnk".to_string()),
+                portable: true,
+            }
+        );
+
+        let conflict_args = vec![
+            "RustYu.exe".to_string(),
+            "--force-uninstall".to_string(),
+            "C:\\Demo".to_string(),
+            "--uninstall-shortcut".to_string(),
+            "C:\\Demo.lnk".to_string(),
+        ];
+        assert!(parse_internal_args(&conflict_args).is_err());
+
+        let maintenance_args = vec![
+            "RustYu.exe".to_string(),
+            "--remove-launch-tasks".to_string(),
+            "--uninstall-shortcut".to_string(),
+            "C:\\Demo.lnk".to_string(),
+        ];
+        assert!(parse_internal_args(&maintenance_args).is_err());
     }
 
     #[test]

@@ -3,15 +3,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import type {
   CommandError,
+  ContextMenuStatus,
   ForceUninstallCandidate,
   ForceUninstallPlan,
   ForceUninstallResult,
 } from "../types";
-
-interface ContextMenuStatus {
-  enabled: boolean;
-  command: string | null;
-}
 
 interface ForceUninstallState {
   plan: ForceUninstallPlan | null;

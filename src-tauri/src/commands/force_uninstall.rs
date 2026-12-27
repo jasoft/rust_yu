@@ -4,9 +4,12 @@ use rust_yu_lib::application::force_uninstall::{
     search_force_uninstall_candidates as run_search_force_uninstall_candidates,
     ForceCleanupSelection, ForceUninstallCandidate, ForceUninstallPlan, ForceUninstallResult,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::time::{Duration, Instant};
 
+use super::context_menu::{
+    other_error, read_context_menu_status, write_context_menu, ContextMenuStatus,
+};
 use super::{require_administrator, CommandError};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -26,12 +29,6 @@ pub struct CleanForceUninstallRequest {
     pub selection: ForceCleanupSelection,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct ContextMenuStatus {
-    pub enabled: bool,
-    pub command: Option<String>,
-}
-
 #[tauri::command]
 pub fn get_force_uninstall_startup_target() -> Result<Option<String>, CommandError> {
     let args = std::env::args().collect::<Vec<_>>();
@@ -45,12 +42,18 @@ pub fn get_force_uninstall_startup_target() -> Result<Option<String>, CommandErr
 
 #[tauri::command]
 pub fn get_force_uninstall_context_menu() -> Result<ContextMenuStatus, CommandError> {
-    context_menu_status().map_err(CommandError::from)
+    read_context_menu_status(&CONTEXT_MENU_KEY_PATHS).map_err(CommandError::from)
 }
 
 #[tauri::command]
 pub fn set_force_uninstall_context_menu(enabled: bool) -> Result<ContextMenuStatus, CommandError> {
-    set_context_menu(enabled).map_err(CommandError::from)
+    write_context_menu(
+        &CONTEXT_MENU_KEY_PATHS,
+        enabled,
+        "使用 Rust Yu 强制卸载",
+        "--force-uninstall \"%1\"",
+    )
+    .map_err(CommandError::from)
 }
 
 #[tauri::command]
@@ -113,108 +116,6 @@ pub async fn search_force_uninstall_candidates(
         .map_err(CommandError::from)
 }
 
-fn other_error(
-    message: impl Into<String>,
-) -> rust_yu_lib::modules::common::error::UninstallerError {
-    rust_yu_lib::modules::common::error::UninstallerError::Other(message.into())
-}
-
-fn context_menu_status(
-) -> Result<ContextMenuStatus, rust_yu_lib::modules::common::error::UninstallerError> {
-    #[cfg(windows)]
-    {
-        use winreg::enums::HKEY_CURRENT_USER;
-        use winreg::RegKey;
-
-        let classes = RegKey::predef(HKEY_CURRENT_USER)
-            .open_subkey("Software\\Classes")
-            .map_err(|error| other_error(error.to_string()))?;
-        for key_path in CONTEXT_MENU_KEY_PATHS {
-            let command_path = format!("{key_path}\\command");
-            if let Some(command) = classes
-                .open_subkey(&command_path)
-                .ok()
-                .and_then(|key: winreg::RegKey| key.get_value::<String, _>("").ok())
-            {
-                return Ok(ContextMenuStatus {
-                    enabled: true,
-                    command: Some(command),
-                });
-            }
-        }
-        return Ok(ContextMenuStatus {
-            enabled: false,
-            command: None,
-        });
-    }
-    #[cfg(not(windows))]
-    {
-        Ok(ContextMenuStatus {
-            enabled: false,
-            command: None,
-        })
-    }
-}
-
-fn set_context_menu(
-    enabled: bool,
-) -> Result<ContextMenuStatus, rust_yu_lib::modules::common::error::UninstallerError> {
-    #[cfg(windows)]
-    {
-        use winreg::enums::HKEY_CURRENT_USER;
-        use winreg::RegKey;
-
-        let classes = RegKey::predef(HKEY_CURRENT_USER)
-            .open_subkey_with_flags(
-                "Software\\Classes",
-                winreg::enums::KEY_WRITE | winreg::enums::KEY_READ,
-            )
-            .map_err(|error| other_error(error.to_string()))?;
-        if !enabled {
-            for key_path in CONTEXT_MENU_KEY_PATHS {
-                let _ = classes.delete_subkey_all(key_path);
-            }
-            return Ok(ContextMenuStatus {
-                enabled: false,
-                command: None,
-            });
-        }
-        let executable = std::env::current_exe()
-            .map_err(|error| other_error(format!("无法定位 Rust Yu 可执行文件: {error}")))?;
-        let executable = executable
-            .canonicalize()
-            .unwrap_or(executable)
-            .to_string_lossy()
-            .replace('"', "\\\"");
-        let command = format!("\"{executable}\" --force-uninstall \"%1\"");
-        for key_path in CONTEXT_MENU_KEY_PATHS {
-            let (key, _) = classes
-                .create_subkey(key_path)
-                .map_err(|error| other_error(error.to_string()))?;
-            key.set_value("", &"使用 Rust Yu 强制卸载")
-                .map_err(|error| other_error(error.to_string()))?;
-            key.set_value("Icon", &executable)
-                .map_err(|error| other_error(error.to_string()))?;
-            let (command_key, _) = key
-                .create_subkey("command")
-                .map_err(|error| other_error(error.to_string()))?;
-            command_key
-                .set_value("", &command)
-                .map_err(|error| other_error(error.to_string()))?;
-        }
-        return Ok(ContextMenuStatus {
-            enabled: true,
-            command: Some(command),
-        });
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = enabled;
-        Err(other_error("当前平台不支持 Windows 右键菜单"))
-    }
-}
-
-#[cfg(windows)]
 const CONTEXT_MENU_KEY_PATHS: [&str; 2] = [
     "*\\shell\\RustYuForceUninstall",
     "Directory\\shell\\RustYuForceUninstall",

@@ -54,6 +54,7 @@ import {
 import { useProgramsStore } from "./stores/programs";
 import { useTauriEvent } from "./hooks/useTauriEvent";
 import { useForceUninstallStore } from "./stores/forceUninstall";
+import { useShortcutUninstallStore } from "./stores/shortcutUninstall";
 import { useBatchUninstallStore } from "./stores/batchUninstall";
 import { StartupManager } from "./components/StartupManager";
 import { CleanerPage } from "./components/CleanerPage";
@@ -356,6 +357,15 @@ export default function App() {
   const setContextMenuEnabled = useForceUninstallStore((state) => state.setContextMenuEnabled);
   const captureHunterTarget = useForceUninstallStore((state) => state.captureHunterTarget);
   const resetForce = useForceUninstallStore((state) => state.reset);
+  const shortcutContextMenuEnabled = useShortcutUninstallStore((state) => state.contextMenuEnabled);
+  const shortcutContextMenuLoading = useShortcutUninstallStore((state) => state.contextMenuLoading);
+  const shortcutResolving = useShortcutUninstallStore((state) => state.resolving);
+  const shortcutResolution = useShortcutUninstallStore((state) => state.resolution);
+  const shortcutError = useShortcutUninstallStore((state) => state.error);
+  const loadShortcutContextMenu = useShortcutUninstallStore((state) => state.loadContextMenu);
+  const setShortcutContextMenuEnabled = useShortcutUninstallStore((state) => state.setContextMenuEnabled);
+  const resolveShortcutTarget = useShortcutUninstallStore((state) => state.resolveStartupTarget);
+  const clearShortcutResolution = useShortcutUninstallStore((state) => state.clearResolution);
   const batchItems = useBatchUninstallStore((state) => state.items);
   const batchActive = useBatchUninstallStore((state) => state.active);
   const batchPaused = useBatchUninstallStore((state) => state.paused);
@@ -371,6 +381,7 @@ export default function App() {
   const [batchReviewProgram, setBatchReviewProgram] = useState<UiProgram | null>(null);
   const [forceOpen, setForceOpen] = useState(false);
   const [startupForceTarget, setStartupForceTarget] = useState<string | null>(null);
+  const [shortcutTargetProgram, setShortcutTargetProgram] = useState<UiProgram | null>(null);
   const [brokenDialogProgram, setBrokenDialogProgram] = useState<UiProgram | null>(null);
 
   useEffect(() => {
@@ -406,6 +417,7 @@ export default function App() {
     if (!isTauriRuntime()) return;
     let active = true;
     void loadContextMenu();
+    void loadShortcutContextMenu();
     void invoke<string | null>("get_force_uninstall_startup_target")
       .then((target) => {
         if (!active || !target) return;
@@ -414,10 +426,38 @@ export default function App() {
         setForceOpen(true);
       })
       .catch(() => undefined);
+    void invoke<string | null>("get_shortcut_uninstall_startup_target")
+      .then(async (shortcutPath) => {
+        if (!active || !shortcutPath) return;
+        setActiveNav("apps");
+        const resolution = await resolveShortcutTarget(shortcutPath);
+        if (!active || !resolution) return;
+        if (resolution.mode === "direct" && resolution.program) {
+          const uiProgram = toUiProgram(resolution.program);
+          setSelectedId(resolution.program.id);
+          if (hasUsableUninstallCommand(resolution.program)) {
+            setShortcutTargetProgram(uiProgram);
+            setStage("confirm");
+          } else {
+            setShortcutTargetProgram(null);
+            setStage("apps");
+            setBrokenDialogProgram(uiProgram);
+          }
+          return;
+        }
+        const fallbackQuery = (resolution.search_query ?? resolution.shortcut_name).trim();
+        setShortcutTargetProgram(null);
+        setStage("apps");
+        if (fallbackQuery) {
+          setQuery(fallbackQuery);
+          setSearchQuery(fallbackQuery);
+        }
+      })
+      .catch(() => undefined);
     return () => {
       active = false;
     };
-  }, [loadContextMenu, resetForce]);
+  }, [loadContextMenu, loadShortcutContextMenu, resetForce, resolveShortcutTarget, setSearchQuery]);
 
   useEffect(() => {
     if (!manualScanPending || tracesLoading) return;
@@ -512,7 +552,7 @@ export default function App() {
   const completedProgram = uninstallJob
     ? toUiProgram(uninstallJob.snapshot.program)
     : selectedProgram;
-  const workflowProgram = batchReviewProgram ?? completedProgram ?? selectedProgram;
+  const workflowProgram = batchReviewProgram ?? shortcutTargetProgram ?? completedProgram ?? selectedProgram;
   const uninstallFlowActive = activeNav === "apps" && stage !== "apps";
   const activeAnalysisStage = isAnalysisWorkflowStage(stage) ? stage : null;
   const activeUninstallStage = !isAnalysisWorkflowStage(stage) && stage !== "apps" ? stage : null;
@@ -658,10 +698,11 @@ export default function App() {
   };
 
   const startUninstall = () => {
-    if (!selectedProgram) return;
+    const targetProgram = shortcutTargetProgram ?? selectedProgram;
+    if (!targetProgram) return;
     // 失效安装不能运行标准卸载器：弹窗警告并转按名称分析残留的路径。
-    if (selectedProgram.source && !hasUsableUninstallCommand(selectedProgram.source)) {
-      setBrokenDialogProgram(selectedProgram);
+    if (targetProgram.source && !hasUsableUninstallCommand(targetProgram.source)) {
+      setBrokenDialogProgram(targetProgram);
       return;
     }
     setScanMode("uninstall");
@@ -669,9 +710,9 @@ export default function App() {
     setTraces([]);
     setLogs([t("app.message_021", { value0: new Date().toLocaleTimeString(getLanguage(), { hour12: false }) })]);
     setScanStatus("uninstalling");
-    if (isTauriRuntime() && selectedProgram.source) {
+    if (isTauriRuntime() && targetProgram.source) {
       void (async () => {
-        const planned = await planUninstall(selectedProgram.source!.id);
+        const planned = await planUninstall(targetProgram.source!.id);
         if (!planned) return;
         const executed = await executeUninstall(planned.snapshot.job_id, 120);
         if (!executed) return;
@@ -693,10 +734,10 @@ export default function App() {
       }, 650);
       window.setTimeout(() => {
         setScanStatus("scanning");
-        setLogs(createMockUninstallLogs(selectedProgram));
+        setLogs(createMockUninstallLogs(targetProgram));
       }, 1_300);
       window.setTimeout(() => {
-        const mockTraces = createMockTraces(selectedProgram);
+        const mockTraces = createMockTraces(targetProgram);
         setTraces(mockTraces);
         setSelectedTraceIds(new Set(mockTraces.filter((trace) => !trace.is_critical && trace.confidence === "high").map((trace) => trace.id)));
         setScanStatus("complete");
@@ -855,6 +896,8 @@ export default function App() {
     setSelectedTraceIds(new Set());
     setReviewingBatchProgramId(null);
     setBatchReviewProgram(null);
+    setShortcutTargetProgram(null);
+    if (shortcutResolution?.mode === "direct") clearShortcutResolution();
     resetUninstall();
     setManualScanPending(false);
     // 卸载流程中的失败信息只属于流程本身；返回列表后必须清空，
@@ -907,11 +950,54 @@ export default function App() {
           ) : activeNav === "developer" && developerModeEnabled ? (
             <DeveloperToolsPage />
           ) : activeNav === "settings" ? (
-            <SettingsPage developerModeEnabled={developerModeEnabled} onDeveloperModeChange={changeDeveloperMode} />
+            <SettingsPage
+              developerModeEnabled={developerModeEnabled}
+              onDeveloperModeChange={changeDeveloperMode}
+              shortcutContextMenuEnabled={shortcutContextMenuEnabled}
+              shortcutContextMenuLoading={shortcutContextMenuLoading}
+              shortcutContextMenuError={shortcutError}
+              onShortcutContextMenuChange={setShortcutContextMenuEnabled}
+            />
           ) : activeNav === "about" ? (
             <AboutPage />
           ) : (
             <>
+              {(shortcutResolving || shortcutResolution || shortcutError) && (
+                <div
+                  className={`shortcut-status-banner${shortcutError ? " error" : ""}`}
+                  role={shortcutError ? "alert" : "status"}
+                  data-testid="shortcut-status-banner"
+                >
+                  {shortcutResolving ? (
+                    <Loader2 size={14} className="spinning" />
+                  ) : shortcutError ? (
+                    <TriangleAlert size={14} />
+                  ) : (
+                    <Info size={14} />
+                  )}
+                  <span>
+                    {shortcutResolving
+                      ? t("shortcut.uninstall.resolving")
+                      : shortcutError
+                        ? t("shortcut.uninstall.error_banner", { value0: shortcutError })
+                        : shortcutResolution?.mode === "direct" && shortcutResolution.program
+                          ? t("shortcut.uninstall.direct_banner", { value0: shortcutResolution.program.name })
+                          : shortcutResolution && shortcutResolution.candidate_count > 1
+                            ? t("shortcut.uninstall.search_banner_ambiguous", {
+                                value0: shortcutResolution.candidate_count,
+                                value1: shortcutResolution.search_query ?? shortcutResolution.shortcut_name,
+                              })
+                            : t("shortcut.uninstall.search_banner", {
+                                value0: shortcutResolution?.search_query ?? shortcutResolution?.shortcut_name ?? "",
+                              })}
+                  </span>
+                  {!shortcutResolving && (
+                    <button type="button" aria-label={t("shortcut.uninstall.dismiss")} onClick={clearShortcutResolution}>
+                      <X size={14} />
+                    </button>
+                  )}
+                </div>
+              )}
               {/* 应用列表在向导打开期间必须保持挂载：
                   1) 向导是模式框，背景要留在原处被压暗模糊，而不是换成一块白底；
                   2) 列表不重新挂载，返回时滚动位置自然保留，不会跳回顶部；
@@ -2909,7 +2995,21 @@ function ProgramInfoModal({ program, onClose }: { program: UiProgram; onClose: (
   );
 }
 
-function SettingsPage({ developerModeEnabled, onDeveloperModeChange }: { developerModeEnabled: boolean; onDeveloperModeChange: (enabled: boolean) => void }) {
+function SettingsPage({
+  developerModeEnabled,
+  onDeveloperModeChange,
+  shortcutContextMenuEnabled,
+  shortcutContextMenuLoading,
+  shortcutContextMenuError,
+  onShortcutContextMenuChange,
+}: {
+  developerModeEnabled: boolean;
+  onDeveloperModeChange: (enabled: boolean) => void;
+  shortcutContextMenuEnabled: boolean;
+  shortcutContextMenuLoading: boolean;
+  shortcutContextMenuError: string | null;
+  onShortcutContextMenuChange: (enabled: boolean) => Promise<void>;
+}) {
   const currentLanguage = getLanguage();
   const languageNames: Record<Language, string> = {
     "zh-CN": t("settings.language.zh_cn"),
@@ -2958,6 +3058,26 @@ function SettingsPage({ developerModeEnabled, onDeveloperModeChange }: { develop
           <strong>{developerModeEnabled ? t("settings.developer.enabled") : t("settings.developer.disabled")}</strong>
         </button>
         <p className="settings-note"><Info size={14} />{t("settings.developer.note")}</p>
+      </section>
+      <section className="settings-card developer-mode-setting card-surface">
+        <div className="developer-mode-setting-copy">
+          <span><ShieldCheck size={18} /></span>
+          <div><h2>{t("settings.shortcut_menu.title")}</h2><p>{t("settings.shortcut_menu.description")}</p></div>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={shortcutContextMenuEnabled}
+          disabled={shortcutContextMenuLoading || !isTauriRuntime()}
+          className={`settings-switch ${shortcutContextMenuEnabled ? "on" : ""}`}
+          data-testid="shortcut-context-menu-switch"
+          onClick={() => void onShortcutContextMenuChange(!shortcutContextMenuEnabled)}
+        >
+          <span />
+          <strong>{shortcutContextMenuLoading ? <Loader2 size={12} className="spinning" /> : shortcutContextMenuEnabled ? t("settings.shortcut_menu.enabled") : t("settings.shortcut_menu.disabled")}</strong>
+        </button>
+        <p className="settings-note"><Info size={14} />{t("settings.shortcut_menu.note")}</p>
+        {shortcutContextMenuError && <p className="settings-note" role="alert"><TriangleAlert size={14} />{shortcutContextMenuError}</p>}
       </section>
       <CleanupSafetyRules />
     </div>

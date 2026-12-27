@@ -792,3 +792,29 @@ export interface BrowserCleanupResult {
   }>;
   bytes_freed: number;
 }
+
+export interface ContextMenuStatus {
+  enabled: boolean;
+  command: string | null;
+}
+
+export type ShortcutResolutionMode = "direct" | "search";
+
+export type ShortcutMatchSource =
+  | "install_location"
+  | "icon_path"
+  | "uninstall_command"
+  | "working_directory"
+  | "fallback_name";
+
+export interface ShortcutUninstallResolution {
+  mode: ShortcutResolutionMode;
+  match_source: ShortcutMatchSource;
+  shortcut_path: string;
+  shortcut_name: string;
+  target_path: string | null;
+  program: InstalledProgram | null;
+  search_query: string | null;
+  candidate_count: number;
+  reason: string;
+}
