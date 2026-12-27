@@ -21,6 +21,7 @@ describe("uninstall workflow navigation", () => {
 
   it("keeps cleanup on the review page and removes legacy progress pages", () => {
     expect(stageForBackendPhase("review", "cleaning_residues")).toBe("review");
+    expect(stageForBackendPhase("review", "awaiting_cleanup_confirmation")).toBe("review");
     expect(stageForBackendPhase("review", "completed")).toBe("complete");
     expect(uninstallWorkflowSteps).toEqual([
       "confirm",

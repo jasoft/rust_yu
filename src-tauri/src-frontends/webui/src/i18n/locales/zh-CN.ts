@@ -1234,6 +1234,7 @@ const zhCN = {
   "plugins.group.cache_count": "{value0} 项缓存",
   "plugins.tag.running": "浏览器正在运行",
   "plugins.tag.safe": "可安全清理",
+  "uninstall.action.close_wizard": "关闭向导",
 } as const;
 
 export default zhCN;

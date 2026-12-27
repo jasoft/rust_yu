@@ -293,6 +293,7 @@ export default function App() {
   const cleanUninstallResidues = useProgramsStore((state) => state.cleanUninstallResidues);
   const finishUninstall = useProgramsStore((state) => state.finishUninstall);
   const cancelUninstall = useProgramsStore((state) => state.cancelUninstall);
+  const dismissUninstall = useProgramsStore((state) => state.dismissUninstall);
   const resetUninstall = useProgramsStore((state) => state.resetUninstall);
   const clearError = useProgramsStore((state) => state.clearError);
   const uninstallResult = useProgramsStore((state) => state.uninstallResult);
@@ -636,6 +637,7 @@ export default function App() {
   const cleanSelected = async () => {
     const chosen = traces.filter((trace) => selectedTraceIds.has(trace.id));
     setCleanConfirm(false);
+    setSkipCleanupFailure(null);
     setCleanupPending(true);
     if (scanMode === "deep-analysis") {
       const results = await cleanTraces(true, selectedTraceIds);
@@ -656,9 +658,19 @@ export default function App() {
       });
       setCleanupPending(false);
       if (!result) return;
-      if (result.phase === "failed") {
+      if (result.phase === "awaiting_cleanup_confirmation") {
+        // 部分残留清理失败，后端退回等待确认：只保留剩余未清理项，
+        // 同步到前端状态，让用户可直接重试、跳过或关闭向导。
+        setTraces(result.residue_review.traces);
+        setSelectedTraceIds(new Set(result.residue_review.default_selected_ids));
+        setCleanResults(result.cleanup_results);
+        setStage("review");
         return;
       }
+      if (result.phase !== "completed") {
+        return;
+      }
+      setCleanResults(result.cleanup_results);
     } else {
       setCleanResults(chosen.map((trace) => ({ trace_id: trace.id, path: trace.path, success: true, error: null, bytes_freed: trace.size ?? 0 })));
       setCleanupPending(false);
@@ -676,7 +688,8 @@ export default function App() {
   const skipCleanup = async () => {
     if (cleanupPending) return;
     setSkipCleanupFailure(null);
-    const jobId = useProgramsStore.getState().uninstallJob?.snapshot.job_id;
+    const currentJob = useProgramsStore.getState().uninstallJob;
+    const jobId = currentJob?.snapshot.job_id;
     if (shouldFinalizeSkippedCleanupLocally(isTauriRuntime(), jobId)) {
       setCleanResults([]);
       setCleanupPending(false);
@@ -684,6 +697,14 @@ export default function App() {
       return;
     }
     if (!jobId) return;
+    if (currentJob?.phase === "completed") {
+      setStage("complete");
+      return;
+    }
+    if (currentJob?.phase === "failed" || currentJob?.phase === "cancelled") {
+      exitUninstallFlow();
+      return;
+    }
     setCleanupPending(true);
     try {
       const result = await finishUninstall(jobId);
@@ -696,6 +717,10 @@ export default function App() {
   };
 
   const exitUninstallFlow = () => {
+    const jobId = useProgramsStore.getState().uninstallJob?.snapshot.job_id;
+    if (isTauriRuntime() && jobId) {
+      void dismissUninstall(jobId);
+    }
     setStage("apps");
     setCleanConfirm(false);
     setCleanupPending(false);
@@ -799,7 +824,12 @@ export default function App() {
                 onRefresh={() => isTauriRuntime() && void reloadPrograms({ refresh: true })}
               />
               {stage === "apps" || !workflowProgram ? null : activeAnalysisStage ? (
-                <AnalysisWorkflowFrame stage={activeAnalysisStage} program={workflowProgram}>
+                <AnalysisWorkflowFrame
+                  stage={activeAnalysisStage}
+                  program={workflowProgram}
+                  canClose={!cleanupPending && (activeAnalysisStage !== "analysis-scan" || scanStatus === "complete" || Boolean(error))}
+                  onClose={exitAnalysisFlow}
+                >
                   {activeAnalysisStage === "analysis-scan" ? (
                     <AnalysisScanStage
                       program={workflowProgram}
@@ -844,7 +874,13 @@ export default function App() {
                   )}
                 </AnalysisWorkflowFrame>
               ) : activeUninstallStage ? (
-                <UninstallWorkflowFrame stage={activeUninstallStage} program={workflowProgram} hasResidues={traces.length > 0}>
+                <UninstallWorkflowFrame
+                  stage={activeUninstallStage}
+                  program={workflowProgram}
+                  hasResidues={traces.length > 0}
+                  canClose={!cleanupPending && (activeUninstallStage !== "scan" || scanStatus === "complete" || Boolean(uninstallFailure))}
+                  onClose={exitUninstallFlow}
+                >
                   {activeUninstallStage === "confirm" ? <ConfirmStage
                     program={workflowProgram}
                     onCancel={exitUninstallFlow}
@@ -1355,7 +1391,7 @@ const workflowStepLabels = {
   complete: "uninstall.workflow.stage.complete",
 } as const;
 
-function UninstallWorkflowFrame({ stage, program, hasResidues, children }: { stage: Exclude<UninstallWorkflowStage, "apps">; program: UiProgram; hasResidues: boolean; children: React.ReactNode }) {
+function UninstallWorkflowFrame({ stage, program, hasResidues, canClose, onClose, children }: { stage: Exclude<UninstallWorkflowStage, "apps">; program: UiProgram; hasResidues: boolean; canClose: boolean; onClose: () => void; children: React.ReactNode }) {
   const currentIndex = uninstallWorkflowSteps.indexOf(stage);
   // 0 残留时流程不会进入复核：阶段条必须显式标注「已跳过」，不能把没发生的步骤画成绿色已完成。
   const reviewSkipped = !hasResidues && (stage === "review" || stage === "complete");
@@ -1366,6 +1402,7 @@ function UninstallWorkflowFrame({ stage, program, hasResidues, children }: { sta
           <span><ShieldCheck size={18} /></span>
           <div><h1>{t("uninstall.workflow.title")}</h1><p>{t("uninstall.workflow.program", { value0: program.name })}</p></div>
           <strong>{t("uninstall.workflow.position", { value0: currentIndex + 1, value1: uninstallWorkflowSteps.length })}</strong>
+          <button type="button" data-testid="workflow-close" className="workflow-close-button" aria-label={t("uninstall.action.close_wizard")} disabled={!canClose} onClick={onClose}><X size={16} /></button>
         </div>
         <ol className="workflow-steps" aria-label={t("uninstall.workflow.progress_label")}>
           {uninstallWorkflowSteps.map((step, index) => {
@@ -2030,7 +2067,11 @@ function ReviewStage(props: {
         <span>{t("uninstall.review.footer", { value0: props.selectedIds.size, value1: props.traces.length, value2: formatBytes(selectedSize) })}</span>
         <div>
           <button data-testid="workflow-skip-cleanup" className="secondary-button" disabled={props.cleanupPending} onClick={props.onSkip}>{t("app.message_238")}</button>
-          {props.allowCancel && <button className="secondary-button" disabled={props.cleanupPending} onClick={props.onCancel}>{t("app.message_239")}</button>}
+          {(props.allowCancel || Boolean(props.error)) && (
+            <button data-testid="workflow-exit-review" className="secondary-button" disabled={props.cleanupPending} onClick={props.onCancel}>
+              {props.error ? t("uninstall.action.back_to_apps") : t("app.message_239")}
+            </button>
+          )}
           <button data-testid="workflow-clean" className={hasSelection ? "primary-button" : "secondary-button"} disabled={props.cleanupPending || !hasSelection} onClick={props.onClean}>
             {props.cleanupPending ? <Loader2 size={16} className="spinning" /> : <Trash2 size={16} />}
             {props.cleanupPending
@@ -2120,10 +2161,14 @@ function CompleteStage({ program, results, traces: visibleTraces, job, logs, onD
 function AnalysisWorkflowFrame({
   stage,
   program,
+  canClose,
+  onClose,
   children,
 }: {
   stage: AnalysisWorkflowStage;
   program: UiProgram;
+  canClose: boolean;
+  onClose: () => void;
   children: React.ReactNode;
 }) {
   const currentIndex = analysisWorkflowSteps.indexOf(stage);
@@ -2143,6 +2188,7 @@ function AnalysisWorkflowFrame({
             <p>{t("analysis.workflow.program", { value0: program.name })}</p>
           </div>
           <strong>{t("uninstall.workflow.position", { value0: currentIndex + 1, value1: analysisWorkflowSteps.length })}</strong>
+          <button type="button" data-testid="workflow-close" className="workflow-close-button" aria-label={t("uninstall.action.close_wizard")} disabled={!canClose} onClick={onClose}><X size={16} /></button>
         </div>
         <ol className="workflow-steps" aria-label={t("analysis.workflow.progress_label")}>
           {analysisWorkflowSteps.map((step, index) => {

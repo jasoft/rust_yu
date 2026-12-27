@@ -400,6 +400,20 @@ button.health-stat.active { border-color: var(--blue); box-shadow: 0 0 0 1px rgb
   border-radius: 12px 12px 0 0;
   background: #fff;
 }
+.workflow-close-button {
+  width: 30px; height: 30px; flex: 0 0 30px;
+  display: grid; place-items: center;
+  margin-left: 4px; padding: 0;
+  border: 1px solid transparent; border-radius: 7px;
+  color: #60717f; background: transparent;
+  cursor: pointer; transition: background .15s, color .15s, border-color .15s;
+}
+.workflow-close-button:hover:not(:disabled) {
+  color: #17212b; border-color: #d6e0ea; background: #eef3f8;
+}
+.workflow-close-button:disabled {
+  opacity: .38; cursor: not-allowed;
+}
 .uninstall-workflow > .workflow-stage-panel {
   width: min(880px, 100%);
   height: min(600px, calc(100vh - 170px));
@@ -436,9 +450,12 @@ button.health-stat.active { border-color: var(--blue); box-shadow: 0 0 0 1px rgb
 .uninstall-workflow .confirm-card .dialog-actions { margin-top: 8px; padding-top: 8px; }
 
 /* ---- 阶段 2：扫描进度改成两列紧凑网格（卸载器整行 + 4 个区域两两并排） ----
-   原来右栏 5 行竖排（每行 61~66px）把固定高度的模式框顶出垂直滚动条。 */
-.uninstall-workflow .scan-scroll-content { gap: 8px; padding: 0 0 2px; }
+   原来右栏 5 行竖排（每行 61~66px）把固定高度的模式框顶出垂直滚动条；
+   此外 index.css 给 .scan-location.active 加了 translateX(2px)，在 overflow: auto
+   容器里会撑出 2px 横向滚动条，这里取消水平位移并明确锁定横向不滚动。 */
+.uninstall-workflow .scan-scroll-content { gap: 8px; padding: 0 0 2px; overflow-x: hidden; overflow-y: auto; }
 .uninstall-workflow .scan-main {
+  min-width: 0;
   grid-template-columns: 176px minmax(0, 1fr);
   gap: 14px; padding: 2px 0 0; align-items: start;
 }
@@ -447,18 +464,22 @@ button.health-stat.active { border-color: var(--blue); box-shadow: 0 0 0 1px rgb
 .uninstall-workflow .radar-center strong { min-height: 26px; font-size: 21px; }
 .uninstall-workflow .scan-mini-stats > div { padding: 5px 6px; }
 .uninstall-workflow .scan-locations {
+  min-width: 0;
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
   align-content: start; gap: 7px;
 }
 .uninstall-workflow .scan-locations h3 { grid-column: 1 / -1; margin: 0; }
 .uninstall-workflow .uninstaller-row {
+  min-width: 0;
   grid-column: 1 / -1; min-height: 50px; margin-bottom: 0;
   grid-template-columns: 24px minmax(0, 1fr) 62px 26px; padding: 6px 9px;
 }
 .uninstall-workflow .scan-location {
+  min-width: 0;
   min-height: 46px; margin-bottom: 0;
   grid-template-columns: 22px minmax(0, 1fr) auto; padding: 5px 9px;
 }
+.uninstall-workflow .scan-location.active { transform: none; }
 /* 两列后每格只有约 300px，状态列和说明行会把标题挤成省略号；只保留标题/路径/数量。 */
 .uninstall-workflow .scan-location em,
 .uninstall-workflow .scan-location small { display: none; }

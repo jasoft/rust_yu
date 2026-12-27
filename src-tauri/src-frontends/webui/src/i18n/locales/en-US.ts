@@ -1234,6 +1234,7 @@ const enUS = {
   "plugins.group.cache_count": "{value0} cache items",
   "plugins.tag.running": "Browser is running",
   "plugins.tag.safe": "Safe to clean",
+  "uninstall.action.close_wizard": "Close wizard",
 } as const;
 
 export default enUS;

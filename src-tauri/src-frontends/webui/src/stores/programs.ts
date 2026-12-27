@@ -16,6 +16,7 @@ import type {
 } from "../types";
 import type { ProgramSourceFilter } from "../lib/programFilters";
 import { hasMissingProgramIcons } from "../lib/programFilters";
+import { reportFrontendLog } from "../lib/diagnostics";
 
 type ViewMode = "list" | "detail" | "uninstall" | "traces";
 
@@ -56,6 +57,7 @@ interface ProgramsState {
   cleanUninstallResidues: (jobId: string, selection: CleanupSelection) => Promise<UninstallJob | null>;
   finishUninstall: (jobId: string) => Promise<UninstallJob | null>;
   cancelUninstall: (jobId: string) => Promise<boolean>;
+  dismissUninstall: (jobId: string) => Promise<boolean>;
   getUninstallJob: (jobId: string) => Promise<UninstallJob | null>;
   resetUninstall: () => void;
   resetTraces: () => void;
@@ -273,20 +275,29 @@ export const useProgramsStore = create<ProgramsState>((set, get) => ({
 
   planUninstall: async (programId) => {
     set({ uninstalling: true, uninstallResult: null, error: null });
+    reportFrontendLog("info", "uninstall.plan", "plan_uninstall invoked", { programId });
     try {
       const response = await invoke<UninstallJobResponse>("plan_uninstall", {
         request: { program_id: programId },
       });
       set({ uninstallJob: response.job, uninstalling: false, uninstallCancelling: false });
+      reportFrontendLog("info", "uninstall.plan", "plan_uninstall succeeded", {
+        jobId: response.job.snapshot.job_id,
+        phase: response.job.phase,
+        route: response.job.snapshot.route,
+      });
       return response.job;
     } catch (e) {
-      set({ error: extractErrorMessage(e), uninstalling: false, uninstallCancelling: false });
+      const message = extractErrorMessage(e);
+      reportFrontendLog("error", "uninstall.plan", message, { programId });
+      set({ error: message, uninstalling: false, uninstallCancelling: false });
       return null;
     }
   },
 
   executeUninstall: async (jobId, timeoutSecs = 120) => {
     set({ uninstalling: true, error: null });
+    reportFrontendLog("info", "uninstall.execute", "execute_uninstall invoked", { jobId, timeoutSecs });
     try {
       const response = await invoke<UninstallJobResponse>("execute_uninstall", {
         request: { job_id: jobId, timeout_secs: timeoutSecs },
@@ -298,16 +309,28 @@ export const useProgramsStore = create<ProgramsState>((set, get) => ({
         uninstalling: false,
         uninstallCancelling: false,
       });
+      reportFrontendLog("info", "uninstall.execute", "execute_uninstall returned", {
+        jobId,
+        phase: response.job.phase,
+        tracesFound: response.job.residue_review.traces.length,
+      });
       if (response.job.phase === "completed") void get().loadPrograms({ refresh: true });
       return response.job;
     } catch (e) {
-      set({ error: extractErrorMessage(e), uninstalling: false, uninstallCancelling: false });
+      const message = extractErrorMessage(e);
+      reportFrontendLog("error", "uninstall.execute", message, { jobId });
+      set({ error: message, uninstalling: false, uninstallCancelling: false });
       return null;
     }
   },
 
   cleanUninstallResidues: async (jobId, selection) => {
     set({ uninstalling: true, error: null });
+    reportFrontendLog("info", "uninstall.clean", "clean_uninstall_residues invoked", {
+      jobId,
+      selectedCount: selection.trace_ids.length,
+      confirm: selection.confirm,
+    });
     try {
       const response = await invoke<UninstallJobResponse>("clean_uninstall_residues", {
         request: { job_id: jobId, selection },
@@ -319,10 +342,22 @@ export const useProgramsStore = create<ProgramsState>((set, get) => ({
         uninstalling: false,
         uninstallCancelling: false,
       });
+      reportFrontendLog(
+        response.job.outcome?.success === false ? "warn" : "info",
+        "uninstall.clean",
+        response.job.outcome?.message ?? "clean_uninstall_residues returned",
+        {
+          jobId,
+          phase: response.job.phase,
+          remainingTraces: response.job.residue_review.traces.length,
+        },
+      );
       if (response.job.phase === "completed") void get().loadPrograms({ refresh: true });
       return response.job;
     } catch (e) {
-      set({ error: extractErrorMessage(e), uninstalling: false, uninstallCancelling: false });
+      const message = extractErrorMessage(e);
+      reportFrontendLog("error", "uninstall.clean", message, { jobId });
+      set({ error: message, uninstalling: false, uninstallCancelling: false });
       return null;
     }
   },
@@ -332,11 +367,25 @@ export const useProgramsStore = create<ProgramsState>((set, get) => ({
 
   cancelUninstall: async (jobId) => {
     set({ uninstallCancelling: true, error: null });
+    reportFrontendLog("info", "uninstall.cancel", "cancel_uninstall invoked", { jobId });
     try {
       await invoke("cancel_uninstall", { request: { job_id: jobId } });
       return true;
     } catch (e) {
-      set({ error: extractErrorMessage(e), uninstallCancelling: false });
+      const message = extractErrorMessage(e);
+      reportFrontendLog("warn", "uninstall.cancel", message, { jobId });
+      set({ error: message, uninstallCancelling: false });
+      return false;
+    }
+  },
+
+  dismissUninstall: async (jobId) => {
+    reportFrontendLog("info", "uninstall.dismiss", "dismiss_uninstall invoked", { jobId });
+    try {
+      await invoke("dismiss_uninstall", { request: { job_id: jobId } });
+      return true;
+    } catch (e) {
+      reportFrontendLog("warn", "uninstall.dismiss", extractErrorMessage(e), { jobId });
       return false;
     }
   },
