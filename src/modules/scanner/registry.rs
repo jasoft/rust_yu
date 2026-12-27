@@ -60,6 +60,10 @@ pub fn scan_registry_traces_report_for_program(
 ) -> Result<RegistryScanReport, UninstallerError> {
     let identity = ScanIdentity::from_program(program);
     let mut traces = scan_registry_traces_for_identity(&identity)?;
+    // 即使卸载键名与显示名完全不同，也要直接纳入程序自身记录的 Uninstall
+    // 注册表根键及其全部命名键值；这里放在 roots.is_empty() 提前返回之前，
+    // 确保失效安装（无安装目录、无可用卸载器）也能找到并清理列表来源项。
+    scan_program_uninstall_key(program, &identity, &mut traces);
     let roots = reference_roots(program);
     if roots.is_empty() {
         return Ok(RegistryScanReport {
@@ -607,6 +611,73 @@ fn append_matched_key_values(
     }
 }
 
+/// 直接读取程序自身记录的 `uninstall_registry_key_path` 及其全部命名键值。
+///
+/// 当卸载键名与显示名无关（例如 `Qloption_65050` 对应 `国泰海通证券期权宝`）时，
+/// 仍必须把让程序出现在已安装列表中的 Uninstall 根键和其下每个键值逐行纳入残留。
+/// 安全边界：只放行 HKLM/HKCU `...\Microsoft\Windows\CurrentVersion\Uninstall\<子键>`。
+fn scan_program_uninstall_key(
+    program: &InstalledProgram,
+    identity: &ScanIdentity,
+    traces: &mut Vec<Trace>,
+) {
+    let Some(raw_key_path) = program.uninstall_registry_key_path.as_deref() else {
+        return;
+    };
+    let trimmed = raw_key_path.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if crate::modules::scanner::scope::is_protected_shared_path(Path::new(trimmed)) {
+        return;
+    }
+    let Some((hkey, subpath)) = crate::modules::common::utils::parse_registry_path(trimmed) else {
+        return;
+    };
+    if !matches!(hkey, HKEY_LOCAL_MACHINE | HKEY_CURRENT_USER) {
+        return;
+    }
+    let normalized_subpath = subpath.replace('/', "\\");
+    let lower = normalized_subpath.to_ascii_lowercase();
+    const UNINSTALL_MARKER: &str = r"microsoft\windows\currentversion\uninstall\";
+    let Some(marker_idx) = lower.find(UNINSTALL_MARKER) else {
+        return;
+    };
+    let key_name = &normalized_subpath[marker_idx + UNINSTALL_MARKER.len()..];
+    if key_name.is_empty() {
+        return;
+    }
+    let Ok(subkey) = RegKey::predef(hkey).open_subkey(&normalized_subpath) else {
+        return;
+    };
+    let full_path = format!("{}\\{normalized_subpath}", format_hkey(hkey));
+    push_uninstall_key_and_values(identity, &subkey, &full_path, traces);
+}
+
+fn push_uninstall_key_and_values(
+    identity: &ScanIdentity,
+    subkey: &RegKey,
+    full_path: &str,
+    traces: &mut Vec<Trace>,
+) {
+    let display_name: Option<String> = subkey.get_value("DisplayName").ok();
+    let install_location: Option<String> = subkey.get_value("InstallLocation").ok();
+    traces.push(
+        Trace::new(
+            identity.display_name().to_string(),
+            TraceType::RegistryKey,
+            full_path.to_string(),
+        )
+        .with_description(format!(
+            "卸载信息: {} ({})",
+            display_name.unwrap_or_default(),
+            install_location.unwrap_or_default()
+        ))
+        .with_confidence_evidence(100, ConfidenceReason::UninstallRegistry),
+    );
+    append_uninstall_values(identity, subkey, full_path, traces);
+}
+
 /// 只接受卸载项键名或 DisplayName 的完整身份匹配。
 fn scan_uninstall_keys(identity: &ScanIdentity, traces: &mut Vec<Trace>) {
     let paths = [
@@ -634,21 +705,7 @@ fn scan_uninstall_keys(identity: &ScanIdentity, traces: &mut Vec<Trace>) {
                     }
 
                     let full_path = format!("{}\\{}\\{}", format_hkey(*hkey), path, name);
-                    let install_location: Option<String> = subkey.get_value("InstallLocation").ok();
-                    traces.push(
-                        Trace::new(
-                            identity.display_name().to_string(),
-                            TraceType::RegistryKey,
-                            full_path.clone(),
-                        )
-                        .with_description(format!(
-                            "卸载信息: {} ({})",
-                            display_name.unwrap_or_default(),
-                            install_location.unwrap_or_default()
-                        ))
-                        .with_confidence_evidence(100, ConfidenceReason::UninstallRegistry),
-                    );
-                    append_uninstall_values(identity, &subkey, &full_path, traces);
+                    push_uninstall_key_and_values(identity, &subkey, &full_path, traces);
                 }
             }
         }
@@ -1015,6 +1072,70 @@ mod tests {
         assert!(traces[0].path.ends_with(r"\InstallRoot"));
         assert_eq!(traces[0].confidence_score, 60);
         drop(key);
+        let _ = root.delete_subkey_all(path);
+    }
+
+    #[test]
+    fn program_uninstall_key_path_emits_root_key_and_every_named_value() {
+        let root = RegKey::predef(HKEY_CURRENT_USER);
+        let key_name = format!("RustYuOptionTest_{}", uuid::Uuid::new_v4().simple());
+        let path = format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{key_name}");
+        let (key, _) = root
+            .create_subkey(&path)
+            .unwrap_or_else(|error| panic!("create test uninstall key: {error}"));
+        key.set_value("DisplayName", &"国泰海通证券期权宝")
+            .unwrap_or_else(|error| panic!("write DisplayName: {error}"));
+        key.set_value("Publisher", &"上海乾隆高科技有限公司")
+            .unwrap_or_else(|error| panic!("write Publisher: {error}"));
+        key.set_value("UninstallString", &r"C:\ql_gthtzq_sc\QlOption\UnSetup.exe")
+            .unwrap_or_else(|error| panic!("write UninstallString: {error}"));
+        key.set_value("DisplayIcon", &r"C:\ql_gthtzq_sc\QlOption\QlMain.exe")
+            .unwrap_or_else(|error| panic!("write DisplayIcon: {error}"));
+        drop(key);
+
+        let mut program = crate::modules::lister::models::InstalledProgram::new(
+            "国泰海通证券期权宝".to_string(),
+            crate::modules::lister::models::InstallSource::Registry,
+        );
+        program.uninstall_registry_key_path = Some(format!(r"HKCU\{path}"));
+
+        let mut traces = Vec::new();
+        super::scan_program_uninstall_key(
+            &program,
+            &ScanIdentity::from_program(&program),
+            &mut traces,
+        );
+
+        assert_eq!(traces.len(), 5);
+        assert!(traces.iter().any(|trace| {
+            trace.trace_type == TraceType::RegistryKey
+                && trace.path.eq_ignore_ascii_case(&format!(r"HKCU\{path}"))
+                && trace.confidence_reason == ConfidenceReason::UninstallRegistry
+                && trace.confidence_score == 100
+        }));
+        for value_name in ["DisplayName", "Publisher", "UninstallString", "DisplayIcon"] {
+            assert!(
+                traces.iter().any(|trace| {
+                    trace.trace_type == TraceType::RegistryValue
+                        && trace.path.ends_with(&format!(r"\{value_name}"))
+                        && trace.confidence_reason == ConfidenceReason::UninstallRegistry
+                }),
+                "缺少独立键值残留: {value_name}"
+            );
+        }
+
+        // 安全边界：Uninstall 根目录自身与非 Uninstall 路径不得被纳入。
+        let mut root_only = program.clone();
+        root_only.uninstall_registry_key_path =
+            Some(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall".to_string());
+        let mut rejected = Vec::new();
+        super::scan_program_uninstall_key(
+            &root_only,
+            &ScanIdentity::from_program(&root_only),
+            &mut rejected,
+        );
+        assert!(rejected.is_empty());
+
         let _ = root.delete_subkey_all(path);
     }
 }

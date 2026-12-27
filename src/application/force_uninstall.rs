@@ -4,6 +4,7 @@ use crate::modules::cleaner::models::CleanResult;
 use crate::modules::common::utils;
 use crate::modules::scanner::models::{Confidence, ConfidenceReason, Trace, TraceType};
 use crate::modules::scanner::registry;
+use crate::modules::scanner::scope::compact_identifier;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -570,14 +571,6 @@ fn search_names(name: &str, root: &Path) -> Vec<String> {
         names.push(compact);
     }
     names
-}
-
-fn compact_identifier(value: &str) -> String {
-    value
-        .chars()
-        .filter(|character| character.is_ascii_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
 }
 
 fn stable_trace_id(trace_type: TraceType, path: &str) -> String {

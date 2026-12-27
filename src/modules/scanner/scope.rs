@@ -176,7 +176,7 @@ impl ScanIdentity {
 pub fn compact_identifier(value: &str) -> String {
     value
         .chars()
-        .filter(|character| character.is_ascii_alphanumeric())
+        .filter(|character| character.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect()
 }
@@ -484,6 +484,18 @@ mod tests {
         assert!(!identity.matches_display_name("Choice 9.0.0.2"));
         // 卸载键名与身份组件不同时依旧不匹配，保持保守边界。
         assert!(!identity.matches_component("ChoicePro"));
+    }
+
+    #[test]
+    fn cjk_display_name_is_preserved_for_exact_matching() {
+        // compact_identifier 以前仅保留 ASCII 字母数字，纯中文显示名会被
+        // 压缩成空串，导致 Uninstall 键及全部残留永远无法命中。
+        let identity = ScanIdentity::from_name("国泰海通证券期权宝");
+        assert!(identity.matches_component("国泰海通证券期权宝"));
+        assert!(identity.matches_display_name("国泰海通证券期权宝"));
+        assert!(identity.matches_display_name("国泰海通证券期权宝 2.0"));
+        assert!(!identity.matches_component("国泰海通"));
+        assert!(!identity.matches_display_name("其他软件"));
     }
 
     #[test]
