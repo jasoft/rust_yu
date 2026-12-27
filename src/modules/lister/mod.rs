@@ -1,5 +1,6 @@
 pub mod analyzer;
 pub mod enrichment;
+pub mod icon_extract;
 pub mod models;
 pub mod msi;
 pub mod registry;
@@ -187,40 +188,115 @@ where
             program: None,
         });
 
-        for (position, index) in target_indices.iter().enumerate() {
-            let program = response.programs[*index].clone();
-            on_progress(MetadataWarmupProgress {
-                kind,
-                stage: MetadataWarmupStage::ItemStarted,
-                current: position + 1,
-                total: target_indices.len(),
-                program_id: Some(program.id.clone()),
-                program_name: Some(program.name.clone()),
-                status: None,
-                message: None,
-                program: None,
-            });
+        if kind == models::MetadataWarmupKind::Icons && target_indices.len() > 1 {
+            // 原生 WIC 提取是纯 CPU/IO 操作且线程安全，并发执行把全量图标预热压到百毫秒级；
+            // 通过通道回到当前线程串行派发进度回调，避免回调需要 Sync。
+            let worker_count = std::thread::available_parallelism()
+                .map(|value| value.get())
+                .unwrap_or(4)
+                .clamp(2, 8)
+                .min(target_indices.len());
+            let cursor = std::sync::atomic::AtomicUsize::new(0);
+            let work_items: Vec<(usize, models::InstalledProgram)> = target_indices
+                .iter()
+                .copied()
+                .map(|index| (index, response.programs[index].clone()))
+                .collect();
+            let total = work_items.len();
+            let (tx, rx) = std::sync::mpsc::channel();
 
-            let (status, message) =
-                enrichment::warmup_program_metadata(&mut response.programs[*index], kind);
-            stats.processed += 1;
-            match status {
-                MetadataWarmupItemStatus::Updated => stats.updated += 1,
-                MetadataWarmupItemStatus::Skipped => stats.skipped += 1,
-                MetadataWarmupItemStatus::Failed => stats.failed += 1,
+            std::thread::scope(|scope| {
+                for _ in 0..worker_count {
+                    let tx = tx.clone();
+                    let cursor = &cursor;
+                    let work_items = &work_items;
+                    scope.spawn(move || loop {
+                        let work_pos = cursor.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if work_pos >= work_items.len() {
+                            break;
+                        }
+                        let (index, mut program) = work_items[work_pos].clone();
+                        let (status, message) = enrichment::warmup_program_metadata(&mut program, kind);
+                        if tx.send((index, status, message, program)).is_err() {
+                            break;
+                        }
+                    });
+                }
+                drop(tx);
+
+                let mut finished = 0usize;
+                for (index, status, message, updated_program) in rx {
+                    finished += 1;
+                    stats.processed += 1;
+                    match status {
+                        MetadataWarmupItemStatus::Updated => stats.updated += 1,
+                        MetadataWarmupItemStatus::Skipped => stats.skipped += 1,
+                        MetadataWarmupItemStatus::Failed => stats.failed += 1,
+                    }
+                    response.programs[index] = updated_program.clone();
+
+                    on_progress(MetadataWarmupProgress {
+                        kind,
+                        stage: MetadataWarmupStage::ItemFinished,
+                        current: finished,
+                        total,
+                        program_id: Some(updated_program.id.clone()),
+                        program_name: Some(updated_program.name.clone()),
+                        status: Some(status),
+                        message,
+                        program: Some(updated_program),
+                    });
+                }
+            });
+        } else {
+            for (position, index) in target_indices.iter().enumerate() {
+                let program = response.programs[*index].clone();
+                on_progress(MetadataWarmupProgress {
+                    kind,
+                    stage: MetadataWarmupStage::ItemStarted,
+                    current: position + 1,
+                    total: target_indices.len(),
+                    program_id: Some(program.id.clone()),
+                    program_name: Some(program.name.clone()),
+                    status: None,
+                    message: None,
+                    program: None,
+                });
+
+                let (status, message) =
+                    enrichment::warmup_program_metadata(&mut response.programs[*index], kind);
+                stats.processed += 1;
+                match status {
+                    MetadataWarmupItemStatus::Updated => stats.updated += 1,
+                    MetadataWarmupItemStatus::Skipped => stats.skipped += 1,
+                    MetadataWarmupItemStatus::Failed => stats.failed += 1,
+                }
+
+                on_progress(MetadataWarmupProgress {
+                    kind,
+                    stage: MetadataWarmupStage::ItemFinished,
+                    current: position + 1,
+                    total: target_indices.len(),
+                    program_id: Some(response.programs[*index].id.clone()),
+                    program_name: Some(response.programs[*index].name.clone()),
+                    status: Some(status),
+                    message,
+                    program: Some(response.programs[*index].clone()),
+                });
             }
+        }
 
-            on_progress(MetadataWarmupProgress {
-                kind,
-                stage: MetadataWarmupStage::ItemFinished,
-                current: position + 1,
-                total: target_indices.len(),
-                program_id: Some(response.programs[*index].id.clone()),
-                program_name: Some(response.programs[*index].name.clone()),
-                status: Some(status),
-                message,
-                program: Some(response.programs[*index].clone()),
-            });
+        // 每阶段完成后立刻增量写回仍存在于 SQLite 的行：
+        // 1) 图标不再等到慢速目录大小扫描全部结束才落盘；
+        // 2) 只 UPDATE 仍存在的行，绝不复活预热期间已被卸载/删除的程序。
+        if cache_eligible && !target_indices.is_empty() {
+            let updated_entries: Vec<InstalledProgram> = target_indices
+                .iter()
+                .map(|index| response.programs[*index].clone())
+                .collect();
+            if let Err(error) = storage::update_scan_cache_entries(query.source, &updated_entries) {
+                tracing::warn!(kind = kind.as_str(), error = %error, "增量写入元数据预热结果失败");
+            }
         }
 
         on_progress(MetadataWarmupProgress {
@@ -242,11 +318,9 @@ where
     }
 
     if cache_eligible {
-        dedupe_and_sort(&mut response.programs);
-        storage::save_scan_cache(query.source, &response.programs)?;
         tracing::info!(
             program_count = response.programs.len(),
-            "已保存元数据预热结果"
+            "已完成元数据预热增量写入"
         );
         summary.cache = ProgramListCacheState {
             cache_hit: false,

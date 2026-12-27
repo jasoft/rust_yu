@@ -13,9 +13,6 @@ use super::models::{
     MetadataWarmupKind, SlowAppInfo,
 };
 use super::storage;
-use crate::modules::common::text::{
-    build_powershell_script, decode_windows_output, new_hidden_powershell_command,
-};
 
 const SIZE_SCAN_TIMEOUT: Duration = Duration::from_millis(300);
 const SIZE_SCAN_MAX_ENTRIES: usize = 20_000;
@@ -56,6 +53,11 @@ pub fn sanitize_icon_path(raw: &str) -> Option<String> {
 
 /// 对程序元数据做增强和保守降级
 pub fn enrich_program(program: &mut InstalledProgram) {
+    let app_paths_index = load_app_paths_index();
+    enrich_program_with_index(program, &app_paths_index);
+}
+
+fn enrich_program_with_index(program: &mut InstalledProgram, app_paths_index: &[AppPathEntry]) {
     enrich_msi_metadata(program);
     // Delphi 版会在 LoadAdditionalInfo 中用卸载器命令反推真实安装目录；
     // 列表阶段只做轻量分析，不执行目录大小扫描，避免阻塞主线程。
@@ -101,7 +103,7 @@ pub fn enrich_program(program: &mut InstalledProgram) {
     // 图标：列表阶段仅解析来源路径，不同步生成图标缓存文件。
     // 在清洗失效图标路径之前完成判断，避免把“原注册表引用已丢失”的证据抹掉。
     program.is_broken_installation = analyzer::is_broken_installation(program);
-    resolve_program_icon_path(program);
+    resolve_program_icon_path(program, app_paths_index);
 
     // 大小：列表阶段仅使用注册表中的 EstimatedSize。
     let (resolved_size, size_source, size_confidence) = resolve_cached_program_size(program);
@@ -115,10 +117,11 @@ pub fn enrich_program(program: &mut InstalledProgram) {
     refresh_metadata_confidence(program);
 }
 
-/// 批量增强元数据
+/// 批量增强元数据（共享一次 App Paths 注册表索引，避免 O(N × 256) 重复枚举）。
 pub fn enrich_programs(programs: &mut [InstalledProgram]) {
+    let app_paths_index = load_app_paths_index();
     for program in programs {
-        enrich_program(program);
+        enrich_program_with_index(program, &app_paths_index);
     }
 }
 
@@ -400,20 +403,23 @@ fn decode_fixed_legacy_text(bytes: &[u8], offset: usize, length: usize) -> Optio
     decode_legacy_text(bytes.get(offset..end)?)
 }
 
-fn resolve_program_icon_path(program: &mut InstalledProgram) {
+fn resolve_program_icon_path(program: &mut InstalledProgram, app_paths_index: &[AppPathEntry]) {
     if program.icon_path.is_none() {
-        program.icon_path = find_app_paths_icon(program);
+        program.icon_path = find_app_paths_icon_in_index(program, app_paths_index);
     }
-    if program.icon_path.is_none() {
-        program.icon_path = find_icon_from_uninstall_command(program);
-    }
+    let uninstall_icon = if program.icon_path.is_none() {
+        let found = find_icon_from_uninstall_command(program);
+        program.icon_path = found.clone();
+        found
+    } else {
+        None
+    };
     let sanitized_registry_icon = program.icon_path.as_deref().and_then(sanitize_icon_path);
-    let fallback_icon = find_icon_from_install_location(program.install_location.as_deref());
-    let uninstall_icon = find_icon_from_uninstall_command(program);
     let resolved_icon_path = sanitized_registry_icon
         .clone()
-        .or(fallback_icon)
-        .or(uninstall_icon);
+        .or_else(|| find_icon_from_install_location(program.install_location.as_deref()))
+        .or(uninstall_icon)
+        .or_else(|| find_icon_from_uninstall_command(program));
 
     if let Some(icon_path) = resolved_icon_path {
         program.icon_path = Some(icon_path);
@@ -727,15 +733,19 @@ fn msi_product_property(product_code: &str, property: windows::core::PCWSTR) -> 
 #[cfg(not(windows))]
 fn enrich_msi_metadata(_program: &mut InstalledProgram) {}
 
+struct AppPathEntry {
+    executable_stem: String,
+    icon_path: String,
+}
+
 #[cfg(windows)]
-fn find_app_paths_icon(program: &InstalledProgram) -> Option<String> {
+fn load_app_paths_index() -> Vec<AppPathEntry> {
     use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
     use winreg::RegKey;
 
     let roots = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE];
-    let normalized_name = program.name.to_ascii_lowercase();
     let app_paths = r"Software\Microsoft\Windows\CurrentVersion\App Paths";
-    let mut best: Option<(i32, String)> = None;
+    let mut entries = Vec::new();
 
     for hive in roots {
         let Ok(root) = RegKey::predef(hive).open_subkey(app_paths) else {
@@ -752,17 +762,6 @@ fn find_app_paths_icon(program: &InstalledProgram) -> Option<String> {
             if executable_stem.is_empty() {
                 continue;
             }
-            let name_match = normalized_name.contains(&executable_stem)
-                || executable_stem.contains(
-                    normalized_name
-                        .split_whitespace()
-                        .next()
-                        .unwrap_or_default(),
-                );
-            if !name_match {
-                continue;
-            }
-
             let raw_icon = key
                 .get_value::<String, _>("DefaultIcon")
                 .ok()
@@ -773,23 +772,47 @@ fn find_app_paths_icon(program: &InstalledProgram) -> Option<String> {
             let Some(icon_path) = sanitize_icon_path(&raw_icon) else {
                 continue;
             };
-            let score = if normalized_name.contains(&executable_stem) {
-                20
-            } else {
-                10
-            };
-            if best.as_ref().map(|(old, _)| *old < score).unwrap_or(true) {
-                best = Some((score, icon_path));
-            }
+            entries.push(AppPathEntry {
+                executable_stem,
+                icon_path,
+            });
         }
     }
 
-    best.map(|(_, path)| path)
+    entries
 }
 
 #[cfg(not(windows))]
-fn find_app_paths_icon(_program: &InstalledProgram) -> Option<String> {
-    None
+fn load_app_paths_index() -> Vec<AppPathEntry> {
+    Vec::new()
+}
+
+fn find_app_paths_icon_in_index(
+    program: &InstalledProgram,
+    index: &[AppPathEntry],
+) -> Option<String> {
+    let normalized_name = program.name.to_ascii_lowercase();
+    let first_word = normalized_name.split_whitespace().next().unwrap_or_default();
+    let mut best: Option<(i32, &str)> = None;
+
+    for entry in index {
+        let stem = entry.executable_stem.as_str();
+        let name_match = normalized_name.contains(stem)
+            || (!first_word.is_empty() && stem.contains(first_word));
+        if !name_match {
+            continue;
+        }
+        let score = if normalized_name.contains(stem) {
+            20
+        } else {
+            10
+        };
+        if best.map(|(old, _)| old < score).unwrap_or(true) {
+            best = Some((score, entry.icon_path.as_str()));
+        }
+    }
+
+    best.map(|(_, path)| path.to_string())
 }
 
 #[derive(Debug, Clone)]
@@ -865,273 +888,24 @@ fn generate_icon_cache_files(
     icon_small_path: &Path,
     icon_large_path: &Path,
 ) -> Option<()> {
-    #[cfg(not(windows))]
-    {
-        let _ = icon_index;
-        let extension = source_path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .map(|ext| ext.to_ascii_lowercase())?;
-        if !matches!(
-            extension.as_str(),
-            "png" | "jpg" | "jpeg" | "gif" | "bmp" | "ico"
-        ) {
-            return None;
-        }
-
-        let bytes = std::fs::read(source_path).ok()?;
-        if let Some(parent_dir) = icon_small_path.parent() {
-            std::fs::create_dir_all(parent_dir).ok()?;
-        }
-        if let Some(parent_dir) = icon_large_path.parent() {
-            std::fs::create_dir_all(parent_dir).ok()?;
-        }
-
-        std::fs::write(icon_small_path, &bytes).ok()?;
-        std::fs::write(icon_large_path, &bytes).ok()?;
-        Some(())
-    }
-
-    #[cfg(windows)]
-    {
-        let source_abs_path = source_path.to_string_lossy().to_string();
-        let icon_index_value = icon_index.to_string();
-        let icon_small_abs_path = icon_small_path.to_string_lossy().to_string();
-        let icon_large_abs_path = icon_large_path.to_string_lossy().to_string();
-
-        let script = r##"
-$ErrorActionPreference = "Stop"
-$sourcePath = $env:RUST_YU_ICON_SOURCE
-$iconIndex = 0
-[void][int]::TryParse($env:RUST_YU_ICON_INDEX, [ref]$iconIndex)
-$targetSmall = $env:RUST_YU_ICON_SMALL
-$targetLarge = $env:RUST_YU_ICON_LARGE
-
-if ([string]::IsNullOrWhiteSpace($sourcePath)) { exit 2 }
-if ([string]::IsNullOrWhiteSpace($targetSmall)) { exit 2 }
-if ([string]::IsNullOrWhiteSpace($targetLarge)) { exit 2 }
-
-function Ensure-Directory {
-    param([Parameter(Mandatory = $true)][string]$TargetPath)
-
-    $dir = [System.IO.Path]::GetDirectoryName($TargetPath)
-    if (-not [string]::IsNullOrWhiteSpace($dir) -and -not (Test-Path -LiteralPath $dir)) {
-        New-Item -ItemType Directory -Path $dir -Force | Out-Null
-    }
-}
-
-# 把图标句柄按目标尺寸重采样后保存；句柄不在此处销毁，由调用方统一 DestroyIcon。
-function Save-IconHandleAsPng {
-    param(
-        [Parameter(Mandatory = $true)][IntPtr]$IconHandle,
-        [Parameter(Mandatory = $true)][int]$Size,
-        [Parameter(Mandatory = $true)][string]$TargetPath
-    )
-
-    if ($IconHandle -eq [IntPtr]::Zero) { return }
-
-    $icon = [System.Drawing.Icon]::FromHandle($IconHandle)
-    $bitmap = $icon.ToBitmap()
-    Save-ResampledImageAsPng -Image $bitmap -Size $Size -TargetPath $TargetPath
-    $bitmap.Dispose()
-    $icon.Dispose()
-}
-
-function Save-ResampledImageAsPng {
-    param(
-        [Parameter(Mandatory = $true)][System.Drawing.Image]$Image,
-        [Parameter(Mandatory = $true)][int]$Size,
-        [Parameter(Mandatory = $true)][string]$TargetPath
-    )
-
-    Ensure-Directory -TargetPath $TargetPath
-
-    $canvas = New-Object System.Drawing.Bitmap($Size, $Size)
-    $graphics = [System.Drawing.Graphics]::FromImage($canvas)
-    $graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-    $graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
-    $graphics.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-    $graphics.CompositingQuality = [System.Drawing.Drawing2D.CompositingQuality]::HighQuality
-    $graphics.Clear([System.Drawing.Color]::Transparent)
-
-    $ratio = [Math]::Min($Size / [double]$Image.Width, $Size / [double]$Image.Height)
-    $drawWidth = [int][Math]::Max(1, [Math]::Round($Image.Width * $ratio))
-    $drawHeight = [int][Math]::Max(1, [Math]::Round($Image.Height * $ratio))
-    $offsetX = [int][Math]::Floor(($Size - $drawWidth) / 2)
-    $offsetY = [int][Math]::Floor(($Size - $drawHeight) / 2)
-    $graphics.DrawImage($Image, $offsetX, $offsetY, $drawWidth, $drawHeight)
-    $canvas.Save($TargetPath, [System.Drawing.Imaging.ImageFormat]::Png)
-    $graphics.Dispose()
-    $canvas.Dispose()
-}
-
-$source = [IntPtr]::Zero
-
-try {
-    $actualPath = [Environment]::ExpandEnvironmentVariables($sourcePath.Trim('"'))
-    if (-not (Test-Path -LiteralPath $actualPath)) { exit 3 }
-
-    Add-Type -AssemblyName System.Drawing
-    Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-
-[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
-public struct SHFILEINFO {
-    public IntPtr hIcon;
-    public int iIcon;
-    public uint dwAttributes;
-    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szDisplayName;
-    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string szTypeName;
-}
-
-public static class ShellIconBridge {
-    private const uint SHGFI_ICON = 0x100;
-    private const uint SHGFI_LARGEICON = 0x0;
-
-    [DllImport("shell32.dll", CharSet = CharSet.Auto)]
-    private static extern IntPtr SHGetFileInfo(string pszPath, uint dwFileAttributes, ref SHFILEINFO psfi, uint cbFileInfo, uint uFlags);
-
-    [DllImport("shell32.dll", CharSet = CharSet.Auto)]
-    private static extern uint ExtractIconEx(string szFileName, int nIconIndex, IntPtr[] phiconLarge, IntPtr[] phiconSmall, uint nIcons);
-
-    [DllImport("user32.dll", CharSet = CharSet.Auto)]
-    private static extern uint PrivateExtractIcons(
-        string szFileName,
-        int nIconIndex,
-        int cxIcon,
-        int cyIcon,
-        IntPtr[] phicon,
-        uint[] piconid,
-        uint nIcons,
-        uint flags
-    );
-
-    [DllImport("user32.dll", SetLastError = true)]
-    public static extern bool DestroyIcon(IntPtr hIcon);
-
-    // 从大到小尝试，优先拿到高分辨率帧（现代应用通常内嵌 256px）。
-    private static readonly int[] SourceSizes = new int[] { 256, 128, 96, 64, 48, 32 };
-
-    private static IntPtr ExtractBySize(string path, int index, int size) {
-        try {
-            IntPtr[] icons = new IntPtr[1];
-            uint[] ids = new uint[1];
-            if (PrivateExtractIcons(path, index, size, size, icons, ids, 1, 0) > 0) {
-                if (icons[0] != IntPtr.Zero) {
-                    return icons[0];
-                }
-            }
-        } catch { }
-        return IntPtr.Zero;
-    }
-
-    public static IntPtr ExtractBest(string path, int index) {
-        foreach (int size in SourceSizes) {
-            IntPtr handle = ExtractBySize(path, index, size);
-            if (handle != IntPtr.Zero) {
-                return handle;
-            }
-        }
-
-        try {
-            if (index != 0) {
-                IntPtr[] large = new IntPtr[1];
-                if (ExtractIconEx(path, index, large, null, 1) > 0 && large[0] != IntPtr.Zero) {
-                    return large[0];
-                }
-            }
-
-            SHFILEINFO shfi = new SHFILEINFO();
-            if (SHGetFileInfo(path, 0, ref shfi, (uint)Marshal.SizeOf(shfi), SHGFI_ICON | SHGFI_LARGEICON) != IntPtr.Zero) {
-                return shfi.hIcon;
-            }
-        } catch { }
-        return IntPtr.Zero;
-    }
-}
-"@ | Out-Null
-
-    $extension = [System.IO.Path]::GetExtension($actualPath).ToLowerInvariant()
-
-    if ($extension -eq ".exe" -or $extension -eq ".dll") {
-        $source = [ShellIconBridge]::ExtractBest($actualPath, $iconIndex)
-        if ($source -eq [IntPtr]::Zero) { exit 5 }
-
-        # 拿到高清源图后统一重采样，确保每个缓存文件的像素尺寸与目录一致，
-        # 避免出现“48 目录里存 32px 位图”这类被放大变糊的情况。
-        Save-IconHandleAsPng -IconHandle $source -Size 32 -TargetPath $targetSmall
-        Save-IconHandleAsPng -IconHandle $source -Size 128 -TargetPath $targetLarge
-    } elseif ($extension -eq ".ico") {
-        $ico = New-Object System.Drawing.Icon($actualPath, 32, 32)
-        $bmp = $ico.ToBitmap()
-        Save-ResampledImageAsPng -Image $bmp -Size 32 -TargetPath $targetSmall
-        $bmp.Dispose()
-        $ico.Dispose()
-
-        $ico = New-Object System.Drawing.Icon($actualPath, 128, 128)
-        $bmp = $ico.ToBitmap()
-        Save-ResampledImageAsPng -Image $bmp -Size 128 -TargetPath $targetLarge
-        $bmp.Dispose()
-        $ico.Dispose()
-    } else {
-        $img = [System.Drawing.Image]::FromFile($actualPath)
-        Save-ResampledImageAsPng -Image $img -Size 32 -TargetPath $targetSmall
-        Save-ResampledImageAsPng -Image $img -Size 128 -TargetPath $targetLarge
-        $img.Dispose()
-    }
-
-    if (-not (Test-Path -LiteralPath $targetSmall) -or -not (Test-Path -LiteralPath $targetLarge)) {
-        exit 6
-    }
-    exit 0
-} catch {
-    Write-Error ("icon extract failed: " + $_.Exception.Message)
-    exit 1
-} finally {
-    if ($source -ne [IntPtr]::Zero) { [void][ShellIconBridge]::DestroyIcon($source) }
-}
-"##;
-
-        let output = new_hidden_powershell_command()
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                &build_powershell_script(script),
-            ])
-            .env("RUST_YU_ICON_SOURCE", &source_abs_path)
-            .env("RUST_YU_ICON_INDEX", &icon_index_value)
-            .env("RUST_YU_ICON_SMALL", &icon_small_abs_path)
-            .env("RUST_YU_ICON_LARGE", &icon_large_abs_path)
-            .output()
-            .ok()?;
-
-        if !output.status.success() {
+    match super::icon_extract::generate_icon_pngs(
+        source_path,
+        icon_index,
+        icon_small_path,
+        icon_large_path,
+        ICON_SIZE_SMALL,
+        ICON_SIZE_LARGE,
+    ) {
+        Ok(()) => Some(()),
+        Err(error) => {
             tracing::debug!(
-                "提取图标失败: source={}, index={}, status={:?}, stderr={}, stdout={}",
-                source_abs_path,
+                "原生图标提取失败: source={}, index={}, error={}",
+                source_path.display(),
                 icon_index,
-                output.status.code(),
-                decode_windows_output(&output.stderr),
-                decode_windows_output(&output.stdout)
+                error
             );
-            return None;
+            None
         }
-        if !icon_small_path.exists() || !icon_large_path.exists() {
-            tracing::debug!(
-                "图标提取命令执行成功但输出文件缺失: source={}, index={}, path32={}, path128={}",
-                source_abs_path,
-                icon_index,
-                icon_small_abs_path,
-                icon_large_abs_path
-            );
-            return None;
-        }
-
-        Some(())
     }
 }
 
@@ -1200,8 +974,17 @@ fn has_ready_icon_cache(program: &InstalledProgram) -> bool {
 fn warmup_program_icon_assets(
     program: &mut InstalledProgram,
 ) -> (MetadataWarmupItemStatus, Option<String>) {
-    let slow_info = load_slow_app_info(program);
-    apply_slow_app_info(program, &slow_info);
+    // 列表阶段已经解析出 icon_path 时不再重复触发 load_slow_app_info 的注册表与目录扫描。
+    if program
+        .icon_path
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or_default()
+        .is_empty()
+    {
+        let slow_info = load_slow_app_info(program);
+        apply_slow_app_info(program, &slow_info);
+    }
     let Some(icon_extract_source) = program.icon_path.as_deref() else {
         program.icon_cache_path_32 = None;
         program.icon_cache_path_large = None;

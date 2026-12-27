@@ -176,7 +176,8 @@ impl UninstallPort for ProductionUninstallPort {
     }
 
     async fn invalidate_cache(&self, program_id: &str) -> Result<(), UninstallError> {
-        lister::storage::invalidate_scan_cache_for_program(program_id)
+        lister::storage::invalidate_scan_cache_for_program_id(program_id)
+            .map(|_| ())
             .map_err(|error| core_error(UninstallErrorCode::CleanupFailed, error))
     }
 }

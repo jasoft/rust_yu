@@ -43,6 +43,8 @@ interface ProgramsState {
   reloadPrograms: (options?: { refresh?: boolean }) => Promise<void>;
   refreshProgramsInBackground: () => Promise<void>;
   applyMetadataProgress: (progress: MetadataWarmupProgress) => void;
+  removeProgramsByIds: (programIds: readonly string[]) => void;
+  removeProgramsByRegistryKeys: (registryKeys: readonly string[]) => void;
   warmupIcons: () => Promise<boolean>;
   setSearchQuery: (query: string) => void;
   setSourceFilter: (source: ProgramSourceFilter) => void;
@@ -72,7 +74,27 @@ function extractErrorMessage(error: unknown): string {
   return String(error);
 }
 
+function normalizeRegistryKeyPath(value: string): string {
+  return value.trim().replace(/^registry:/i, "").replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+}
+
+function isUninstallRootRegistryKey(path: string): boolean {
+  const normalized = normalizeRegistryKeyPath(path);
+  const markers = [
+    "\\software\\microsoft\\windows\\currentversion\\uninstall\\",
+    "\\software\\wow6432node\\microsoft\\windows\\currentversion\\uninstall\\",
+  ];
+  return markers.some((marker) => {
+    const pos = normalized.indexOf(marker);
+    if (pos < 0) return false;
+    const tail = normalized.slice(pos + marker.length);
+    return tail.length > 0 && !tail.includes("\\");
+  });
+}
+
 let backgroundRefreshPromise: Promise<void> | null = null;
+// 每次本地移除已卸载程序时递增代数，防止此前发起的后台扫描/预热把旧快照写回列表。
+let programsMutationGeneration = 0;
 
 export const useProgramsStore = create<ProgramsState>((set, get) => ({
   programs: [],
@@ -94,6 +116,7 @@ export const useProgramsStore = create<ProgramsState>((set, get) => ({
   uninstallJob: null,
 
   loadPrograms: async (options) => {
+    const generation = programsMutationGeneration;
     set({ loading: true, error: null });
     try {
       const response = await invoke<ProgramListResponse>("list_programs", {
@@ -105,6 +128,10 @@ export const useProgramsStore = create<ProgramsState>((set, get) => ({
           refresh: options?.refresh ?? false,
         },
       });
+      if (generation !== programsMutationGeneration) {
+        set({ loading: false });
+        return;
+      }
       set({ programs: response.programs, loading: false });
     } catch (e) {
       set({ error: extractErrorMessage(e), loading: false });
@@ -126,11 +153,13 @@ export const useProgramsStore = create<ProgramsState>((set, get) => ({
   refreshProgramsInBackground: async () => {
     if (backgroundRefreshPromise) return backgroundRefreshPromise;
 
+    const generation = programsMutationGeneration;
     backgroundRefreshPromise = (async () => {
       try {
         const response = await invoke<ProgramListResponse>("list_programs", {
           options: { source: "all", search: undefined, refresh: true },
         });
+        if (generation !== programsMutationGeneration) return;
         // 增量扫描完成后才替换清单；扫描期间旧列表仍然可交互。
         set({ programs: response.programs, error: null });
         set({ metadataLoading: true });
@@ -144,15 +173,19 @@ export const useProgramsStore = create<ProgramsState>((set, get) => ({
             progress_event: "installed-program-metadata-progress",
           },
         });
+        if (generation !== programsMutationGeneration) return;
 
-        // 预热按应用逐项写入 SQLite，最后只读取缓存，不再次扫描系统。
+        // 预热按阶段增量写入 SQLite，最后只读取缓存，不再次扫描系统。
         const finalResponse = await invoke<ProgramListResponse>("list_programs", {
           options: { source: "all", search: undefined, refresh: false },
         });
+        if (generation !== programsMutationGeneration) return;
         set({ programs: finalResponse.programs, error: null });
       } catch (e) {
-        // 后台刷新失败不能覆盖已经可用的缓存列表；仅保留错误供状态栏显示。
-        set({ error: extractErrorMessage(e) });
+        if (generation === programsMutationGeneration) {
+          // 后台刷新失败不能覆盖已经可用的缓存列表；仅保留错误供状态栏显示。
+          set({ error: extractErrorMessage(e) });
+        }
       } finally {
         set({ metadataLoading: false });
         backgroundRefreshPromise = null;
@@ -160,6 +193,43 @@ export const useProgramsStore = create<ProgramsState>((set, get) => ({
     })();
 
     return backgroundRefreshPromise;
+  },
+
+  removeProgramsByIds: (programIds) => {
+    const idSet = new Set(programIds.map((id) => id.trim().toLowerCase()).filter(Boolean));
+    if (idSet.size === 0) return;
+    programsMutationGeneration += 1;
+    set((state) => ({
+      programs: state.programs.filter((program) => !idSet.has(program.id.toLowerCase())),
+      selectedProgram:
+        state.selectedProgram && idSet.has(state.selectedProgram.id.toLowerCase())
+          ? null
+          : state.selectedProgram,
+    }));
+  },
+
+  removeProgramsByRegistryKeys: (registryKeys) => {
+    const keySet = new Set(
+      registryKeys.filter(isUninstallRootRegistryKey).map(normalizeRegistryKeyPath),
+    );
+    if (keySet.size === 0) return;
+    programsMutationGeneration += 1;
+    set((state) => {
+      const shouldRemove = (program: InstalledProgram) => {
+        const idKey = normalizeRegistryKeyPath(program.id);
+        const regKey = program.uninstall_registry_key_path
+          ? normalizeRegistryKeyPath(program.uninstall_registry_key_path)
+          : "";
+        return keySet.has(idKey) || (regKey !== "" && keySet.has(regKey));
+      };
+      return {
+        programs: state.programs.filter((program) => !shouldRemove(program)),
+        selectedProgram:
+          state.selectedProgram && shouldRemove(state.selectedProgram)
+            ? null
+            : state.selectedProgram,
+      };
+    });
   },
 
   applyMetadataProgress: (progress) => {
@@ -278,9 +348,17 @@ export const useProgramsStore = create<ProgramsState>((set, get) => ({
         { total: results.length, succeeded, failed },
       );
       set({ cleanResults: results });
-      // 深度分析或残留管理删除了失效安装的卸载注册表键后，必须立即刷新
-      // 程序列表缓存，否则返回列表时已删除的条目仍会停留并允许重复操作。
-      if (succeeded > 0) void get().loadPrograms({ refresh: true });
+      // 深度分析或残留管理删除了失效安装的卸载注册表键后，必须立即从内存列表摘除
+      // 并刷新缓存，否则返回列表时已删除的条目及其图标仍会停留并允许重复操作。
+      if (succeeded > 0) {
+        const deletedRegistryKeys = results
+          .filter((item) => item.success && isUninstallRootRegistryKey(item.path))
+          .map((item) => item.path);
+        if (deletedRegistryKeys.length > 0) {
+          get().removeProgramsByRegistryKeys(deletedRegistryKeys);
+        }
+        void get().loadPrograms({ refresh: true });
+      }
       return results;
     } catch (e) {
       const message = extractErrorMessage(e);
@@ -331,7 +409,10 @@ export const useProgramsStore = create<ProgramsState>((set, get) => ({
         phase: response.job.phase,
         tracesFound: response.job.residue_review.traces.length,
       });
-      if (response.job.phase === "completed") void get().loadPrograms({ refresh: true });
+      if (response.job.phase === "completed") {
+        get().removeProgramsByIds([response.job.snapshot.program.id]);
+        void get().loadPrograms({ refresh: true });
+      }
       return response.job;
     } catch (e) {
       const message = extractErrorMessage(e);
@@ -369,7 +450,10 @@ export const useProgramsStore = create<ProgramsState>((set, get) => ({
           remainingTraces: response.job.residue_review.traces.length,
         },
       );
-      if (response.job.phase === "completed") void get().loadPrograms({ refresh: true });
+      if (response.job.phase === "completed") {
+        get().removeProgramsByIds([response.job.snapshot.program.id]);
+        void get().loadPrograms({ refresh: true });
+      }
       return response.job;
     } catch (e) {
       const message = extractErrorMessage(e);

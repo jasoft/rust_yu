@@ -80,9 +80,25 @@ pub async fn clean_force_uninstall(
     request: CleanForceUninstallRequest,
 ) -> Result<ForceUninstallResult, CommandError> {
     require_administrator()?;
-    run_clean_force_uninstall(&request.plan, request.selection)
+    let result = run_clean_force_uninstall(&request.plan, request.selection)
         .await
-        .map_err(CommandError::from)
+        .map_err(CommandError::from)?;
+    // 强制卸载清理了 Uninstall 注册表根键后立即摘除对应缓存条目，避免返回列表残留旧图标。
+    let deleted_registry_keys: Vec<String> = result
+        .outcomes
+        .iter()
+        .filter(|outcome| outcome.success)
+        .map(|outcome| outcome.path.clone())
+        .filter(|path| rust_yu_lib::lister::storage::is_uninstall_root_registry_key(path))
+        .collect();
+    if !deleted_registry_keys.is_empty() {
+        if let Err(error) = rust_yu_lib::lister::storage::invalidate_scan_cache_for_registry_keys(
+            &deleted_registry_keys,
+        ) {
+            tracing::warn!(error = %error, "强制卸载后清理列表缓存失败");
+        }
+    }
+    Ok(result)
 }
 
 /// 按名称（支持部分匹配）搜索可强制卸载的候选程序；只读，不要求管理员权限。

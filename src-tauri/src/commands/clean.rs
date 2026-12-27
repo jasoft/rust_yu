@@ -34,6 +34,22 @@ pub async fn clean_traces(options: CleanOptions) -> Result<Vec<CleanResult>, Com
             .map_err(CommandError::from)?
     };
 
+    // 深度分析或失效安装清理若删除了 Uninstall 根键，立即从 SQLite 缓存中摘除，
+    // 防止返回列表或下次启动时仍显示已删除的程序及其图标。
+    let deleted_registry_keys: Vec<String> = results
+        .iter()
+        .filter(|result| result.success)
+        .map(|result| result.path.clone())
+        .filter(|path| rust_yu_lib::lister::storage::is_uninstall_root_registry_key(path))
+        .collect();
+    if !deleted_registry_keys.is_empty() {
+        if let Err(error) = rust_yu_lib::lister::storage::invalidate_scan_cache_for_registry_keys(
+            &deleted_registry_keys,
+        ) {
+            tracing::warn!(error = %error, "按已删除注册表键清理列表缓存失败");
+        }
+    }
+
     Ok(results)
 }
 

@@ -563,7 +563,7 @@ pub fn read_scan_cache(
 
     let mut statement = connection
         .prepare(&format!(
-            "SELECT payload_json, icon_blob_32, icon_blob_large FROM {} WHERE source_selector = ?1 ORDER BY name COLLATE NOCASE",
+            "SELECT cache_key, payload_json FROM {} WHERE source_selector = ?1 ORDER BY name COLLATE NOCASE",
             CACHE_TABLE_NAME
         ))
         .map_err(|error| map_sqlite_error("准备读取缓存列表失败", error))?;
@@ -573,49 +573,75 @@ pub fn read_scan_cache(
         .map_err(|error| map_sqlite_error("读取缓存列表失败", error))?;
 
     let mut programs = Vec::new();
+    let mut missing_blob_targets: Vec<(usize, String, bool, bool)> = Vec::new();
     while let Some(row) = rows
         .next()
         .map_err(|error| map_sqlite_error("读取缓存行失败", error))?
     {
-        let payload_json = row
+        let cache_key = row
             .get::<usize, String>(0)
+            .map_err(|error| map_sqlite_error("读取缓存键失败", error))?;
+        let payload_json = row
+            .get::<usize, String>(1)
             .map_err(|error| map_sqlite_error("读取缓存负载失败", error))?;
-        let icon_blob_32 = row
-            .get::<usize, Option<Vec<u8>>>(1)
-            .map_err(|error| map_sqlite_error("读取 32px 图标缓存失败", error))?;
-        let icon_blob_large = row
-            .get::<usize, Option<Vec<u8>>>(2)
-            .map_err(|error| map_sqlite_error("读取高清图标缓存失败", error))?;
         if let Ok(mut program) = serde_json::from_str::<InstalledProgram>(&payload_json) {
             program.normalize_uninstall_kind();
             // SQLite 中保存的是持久化索引，图标文件仍可能被用户或清理工具移除。
-            // 读取时剔除失效路径，让前端仅对真正缺失的图标触发后台补建。
-            if program
+            // 仅在磁盘文件确实丢失时才按需查询 SQLite BLOB 恢复，避免正常启动时
+            // 把整张表的数 MB 图标二进制全部读入内存。
+            let missing_32 = program
                 .icon_cache_path_32
                 .as_deref()
                 .map(PathBuf::from)
                 .map(|path| !path.is_file())
-                .unwrap_or(false)
-            {
-                program.icon_cache_path_32 = None;
-            }
-            if program
+                .unwrap_or(false);
+            let missing_large = program
                 .icon_cache_path_large
                 .as_deref()
                 .map(PathBuf::from)
                 .map(|path| !path.is_file())
-                .unwrap_or(false)
-            {
+                .unwrap_or(false);
+            if missing_32 {
+                program.icon_cache_path_32 = None;
+            }
+            if missing_large {
                 program.icon_cache_path_large = None;
             }
-            if program.icon_cache_path_32.is_none() {
-                program.icon_cache_path_32 = materialize_icon_blob(icon_blob_32.as_deref(), 32);
-            }
-            if program.icon_cache_path_large.is_none() {
-                program.icon_cache_path_large =
-                    materialize_icon_blob(icon_blob_large.as_deref(), 128);
+            let need_blob_32 = program.icon_cache_path_32.is_none();
+            let need_blob_large = program.icon_cache_path_large.is_none();
+            if need_blob_32 || need_blob_large {
+                missing_blob_targets.push((programs.len(), cache_key, need_blob_32, need_blob_large));
             }
             programs.push(program);
+        }
+    }
+    drop(rows);
+    drop(statement);
+
+    if !missing_blob_targets.is_empty() {
+        let mut blob_stmt = connection
+            .prepare(&format!(
+                "SELECT icon_blob_32, icon_blob_large FROM {} WHERE cache_key = ?1 LIMIT 1",
+                CACHE_TABLE_NAME
+            ))
+            .map_err(|error| map_sqlite_error("准备按需读取图标 BLOB 失败", error))?;
+        for (idx, cache_key, need_32, need_large) in missing_blob_targets {
+            if let Ok(mut blob_rows) = blob_stmt.query(params![cache_key]) {
+                if let Ok(Some(blob_row)) = blob_rows.next() {
+                    if need_32 {
+                        if let Ok(blob) = blob_row.get::<usize, Option<Vec<u8>>>(0) {
+                            programs[idx].icon_cache_path_32 =
+                                materialize_icon_blob(blob.as_deref(), 32);
+                        }
+                    }
+                    if need_large {
+                        if let Ok(blob) = blob_row.get::<usize, Option<Vec<u8>>>(1) {
+                            programs[idx].icon_cache_path_large =
+                                materialize_icon_blob(blob.as_deref(), 128);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -685,6 +711,152 @@ pub fn invalidate_scan_cache_for_program(program_name: &str) -> Result<(), Unins
         )
         .map_err(|error| map_sqlite_error("移除单个程序缓存失败", error))?;
     Ok(())
+}
+
+/// 按稳定程序 ID（如 `registry:...` 或 `store:...`）移除缓存条目。
+///
+/// 卸载工作流传入的是 `program.id` 而不是显示名称；此前误调按 `name` 删除的接口，
+/// 导致卸载完成后 SQLite 中仍保留已删除程序及其图标路径。
+pub fn invalidate_scan_cache_for_program_id(program_id: &str) -> Result<usize, UninstallerError> {
+    let normalized = program_id.trim();
+    if normalized.is_empty() {
+        return Ok(0);
+    }
+    let key_path = normalized.strip_prefix("registry:").unwrap_or(normalized);
+    let connection = open_scan_cache_connection()?;
+    let deleted = connection
+        .execute(
+            &format!(
+                "DELETE FROM {}
+                 WHERE lower(coalesce(json_extract(payload_json, '$.id'), '')) = lower(?1)
+                    OR lower(coalesce(json_extract(payload_json, '$.uninstall_registry_key_path'), '')) = lower(?2)
+                    OR lower(name) = lower(?1)",
+                CACHE_TABLE_NAME
+            ),
+            params![normalized, key_path],
+        )
+        .map_err(|error| map_sqlite_error("按程序 ID 移除缓存失败", error))?;
+    Ok(deleted)
+}
+
+/// 按已删除的 Uninstall 注册表项路径批量移除缓存条目。
+pub fn invalidate_scan_cache_for_registry_keys(
+    key_paths: &[String],
+) -> Result<usize, UninstallerError> {
+    let mut total = 0usize;
+    let normalized_keys: Vec<String> = key_paths
+        .iter()
+        .map(|raw| raw.trim().replace('/', "\\"))
+        .filter(|path| is_uninstall_root_registry_key(path))
+        .collect();
+    if normalized_keys.is_empty() {
+        return Ok(0);
+    }
+
+    let connection = open_scan_cache_connection()?;
+    let mut statement = connection
+        .prepare(&format!(
+            "DELETE FROM {}
+             WHERE lower(coalesce(json_extract(payload_json, '$.id'), '')) = lower(?1)
+                OR lower(coalesce(json_extract(payload_json, '$.uninstall_registry_key_path'), '')) = lower(?2)",
+            CACHE_TABLE_NAME
+        ))
+        .map_err(|error| map_sqlite_error("准备按注册表路径移除缓存失败", error))?;
+
+    for key_path in normalized_keys {
+        let bare = key_path.strip_prefix("registry:").unwrap_or(&key_path);
+        let prefixed = format!("registry:{bare}");
+        total += statement
+            .execute(params![prefixed, bare])
+            .map_err(|error| map_sqlite_error("按注册表路径移除缓存失败", error))?;
+    }
+    Ok(total)
+}
+
+/// 判断路径是否是 `...\CurrentVersion\Uninstall\<Key>` 本身（而不是其下的值或子键）。
+pub fn is_uninstall_root_registry_key(path: &str) -> bool {
+    let normalized = path.trim().strip_prefix("registry:").unwrap_or(path.trim());
+    let normalized = normalized.replace('/', "\\");
+    let lower = normalized.trim_end_matches('\\').to_ascii_lowercase();
+    for marker in [
+        r"\software\microsoft\windows\currentversion\uninstall\",
+        r"\software\wow6432node\microsoft\windows\currentversion\uninstall\",
+    ] {
+        if let Some(pos) = lower.find(marker) {
+            let tail = &lower[pos + marker.len()..];
+            if !tail.is_empty() && !tail.contains('\\') {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 增量更新 SQLite 中仍然存在的程序元数据（图标/大小）。
+///
+/// 后台预热耗时期间用户可能已经卸载了某个程序；如果预热结束时整表覆盖
+/// （`save_scan_cache`），会把已删除程序及其图标重新写回 SQLite。这里只对
+/// 仍存在于缓存表中的 `cache_key` 执行 `UPDATE`，绝不复活已删除条目。
+pub fn update_scan_cache_entries(
+    source: InstallSourceSelector,
+    entries: &[InstalledProgram],
+) -> Result<usize, UninstallerError> {
+    if entries.is_empty() {
+        return Ok(0);
+    }
+    let mut connection = open_scan_cache_connection()?;
+    let transaction = connection
+        .transaction()
+        .map_err(|error| map_sqlite_error("开启增量更新缓存事务失败", error))?;
+    let now = Utc::now().to_rfc3339();
+    let mut updated = 0usize;
+
+    {
+        let mut statement = transaction
+            .prepare(&format!(
+                "UPDATE {} SET
+                    size_bytes = ?1,
+                    icon_path = ?2,
+                    icon_cache_path_32 = ?3,
+                    icon_cache_path_large = ?4,
+                    size_last_updated_at = ?5,
+                    icon_blob_32 = coalesce(?6, icon_blob_32),
+                    icon_blob_large = coalesce(?7, icon_blob_large),
+                    payload_json = ?8,
+                    updated_at = ?9
+                 WHERE source_selector = ?10
+                   AND lower(coalesce(json_extract(payload_json, '$.id'), '')) = lower(?11)",
+                CACHE_TABLE_NAME
+            ))
+            .map_err(|error| map_sqlite_error("准备增量更新缓存失败", error))?;
+
+        for program in entries {
+            let payload_json = serde_json::to_string(program)
+                .map_err(|error| UninstallerError::Serde(error.to_string()))?;
+            let icon_blob_32 = read_icon_blob(program.icon_cache_path_32.as_deref());
+            let icon_blob_large = read_icon_blob(program.icon_cache_path_large.as_deref());
+            updated += statement
+                .execute(params![
+                    program.size,
+                    program.icon_path,
+                    program.icon_cache_path_32,
+                    program.icon_cache_path_large,
+                    program.size_last_updated_at,
+                    icon_blob_32,
+                    icon_blob_large,
+                    payload_json,
+                    now,
+                    source.as_str(),
+                    program.id,
+                ])
+                .map_err(|error| map_sqlite_error("增量更新缓存记录失败", error))?;
+        }
+    }
+
+    transaction
+        .commit()
+        .map_err(|error| map_sqlite_error("提交增量更新缓存事务失败", error))?;
+    Ok(updated)
 }
 
 #[cfg(test)]
@@ -1047,6 +1219,115 @@ mod tests {
             programs[0].uninstall_kind,
             crate::modules::lister::models::UninstallKind::Store
         );
+
+        cleanup_storage_root(&root);
+    }
+
+    #[test]
+    fn invalidate_scan_cache_for_program_id_deletes_matching_registry_entry() {
+        let _guard = super::TEST_STORAGE_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let root = with_storage_root("invalidate-by-id");
+
+        let mut target = InstalledProgram::new("Choice".to_string(), InstallSource::Registry);
+        target.id =
+            r"registry:HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\ChoicePro"
+                .to_string();
+        target.uninstall_registry_key_path = Some(
+            r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\ChoicePro"
+                .to_string(),
+        );
+        let mut keep = InstalledProgram::new("KeepApp".to_string(), InstallSource::Registry);
+        keep.id = r"registry:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\KeepApp"
+            .to_string();
+        assert!(save_scan_cache(InstallSourceSelector::All, &[target.clone(), keep]).is_ok());
+
+        let deleted = invalidate_scan_cache_for_program_id(&target.id).expect("应成功按 ID 删除");
+        assert_eq!(deleted, 1);
+
+        let entries = read_scan_cache(InstallSourceSelector::All, DEFAULT_CACHE_TTL_SECONDS)
+            .unwrap_or_default()
+            .entries
+            .unwrap_or_default();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "KeepApp");
+
+        cleanup_storage_root(&root);
+    }
+
+    #[test]
+    fn invalidate_scan_cache_for_registry_keys_only_matches_uninstall_roots() {
+        let _guard = super::TEST_STORAGE_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let root = with_storage_root("invalidate-by-reg-root");
+
+        let mut target = InstalledProgram::new("Choice".to_string(), InstallSource::Registry);
+        let key_path =
+            r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\ChoicePro";
+        target.id = format!("registry:{key_path}");
+        target.uninstall_registry_key_path = Some(key_path.to_string());
+        assert!(save_scan_cache(InstallSourceSelector::All, &[target]).is_ok());
+
+        assert!(!is_uninstall_root_registry_key(&format!(
+            "{key_path}\\DisplayName"
+        )));
+        assert!(is_uninstall_root_registry_key(key_path));
+
+        let deleted_value =
+            invalidate_scan_cache_for_registry_keys(&[format!("{key_path}\\DisplayName")])
+                .expect("值路径不应误删");
+        assert_eq!(deleted_value, 0);
+
+        let deleted_root = invalidate_scan_cache_for_registry_keys(&[key_path.to_string()])
+            .expect("根键应删除对应缓存");
+        assert_eq!(deleted_root, 1);
+
+        cleanup_storage_root(&root);
+    }
+
+    #[test]
+    fn update_scan_cache_entries_never_resurrects_deleted_programs() {
+        let _guard = super::TEST_STORAGE_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let root = with_storage_root("update-no-resurrect");
+
+        let mut deleted = InstalledProgram::new("Deleted".to_string(), InstallSource::Registry);
+        deleted.id = r"registry:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Deleted"
+            .to_string();
+        let mut surviving = InstalledProgram::new("Surviving".to_string(), InstallSource::Registry);
+        surviving.id =
+            r"registry:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Surviving"
+                .to_string();
+        assert!(save_scan_cache(
+            InstallSourceSelector::All,
+            &[deleted.clone(), surviving.clone()]
+        )
+        .is_ok());
+
+        assert_eq!(
+            invalidate_scan_cache_for_program_id(&deleted.id).expect("应删除缓存"),
+            1
+        );
+
+        // 模拟后台预热带着旧快照完成：只应更新 Surviving，绝不复活 Deleted。
+        surviving.size = Some(12_345);
+        let updated = update_scan_cache_entries(
+            InstallSourceSelector::All,
+            &[deleted, surviving],
+        )
+        .expect("增量更新应成功");
+        assert_eq!(updated, 1);
+
+        let entries = read_scan_cache(InstallSourceSelector::All, DEFAULT_CACHE_TTL_SECONDS)
+            .unwrap_or_default()
+            .entries
+            .unwrap_or_default();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "Surviving");
+        assert_eq!(entries[0].size, Some(12_345));
 
         cleanup_storage_root(&root);
     }

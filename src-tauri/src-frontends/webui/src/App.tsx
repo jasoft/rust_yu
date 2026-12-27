@@ -319,7 +319,10 @@ export default function App() {
   const scannedTraces = useProgramsStore((state) => state.traces);
   const scannedCoverage = useProgramsStore((state) => state.scanCoverage);
   const tracesLoading = useProgramsStore((state) => state.tracesLoading);
+  const loadPrograms = useProgramsStore((state) => state.loadPrograms);
   const reloadPrograms = useProgramsStore((state) => state.reloadPrograms);
+  const removeProgramsByIds = useProgramsStore((state) => state.removeProgramsByIds);
+  const removeProgramsByRegistryKeys = useProgramsStore((state) => state.removeProgramsByRegistryKeys);
   const applyMetadataProgress = useProgramsStore((state) => state.applyMetadataProgress);
   const setSearchQuery = useProgramsStore((state) => state.setSearchQuery);
   const setSourceFilter = useProgramsStore((state) => state.setSourceFilter);
@@ -561,8 +564,14 @@ export default function App() {
   };
 
   const refreshAfterBatchIfNeeded = () => {
-    if (isTauriRuntime() && useBatchUninstallStore.getState().items.some((item) => item.status === "completed")) {
-      void reloadPrograms({ refresh: true });
+    if (!isTauriRuntime()) return;
+    const completedIds = useBatchUninstallStore
+      .getState()
+      .items.filter((item) => item.status === "completed")
+      .map((item) => item.program.id);
+    if (completedIds.length > 0) {
+      removeProgramsByIds(completedIds);
+      void loadPrograms({ refresh: true });
     }
   };
 
@@ -607,7 +616,13 @@ export default function App() {
   };
 
   const closeForceUninstall = () => {
-    if (forceResult?.success) void reloadPrograms({ refresh: true });
+    if (forceResult?.success) {
+      const deletedKeys = forceResult.outcomes
+        .filter((outcome) => outcome.success)
+        .map((outcome) => outcome.path);
+      if (deletedKeys.length > 0) removeProgramsByRegistryKeys(deletedKeys);
+      void loadPrograms({ refresh: true });
+    }
     setForceOpen(false);
     setStartupForceTarget(null);
     resetForce();

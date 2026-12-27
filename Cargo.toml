@@ -24,6 +24,8 @@ clap = { version = "4.5", features = ["derive", "env"] }
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",
     "Win32_Globalization",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
     "Win32_Security",
     "Win32_System_Console",
     "Win32_System_JobObjects",
