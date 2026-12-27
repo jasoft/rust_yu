@@ -158,10 +158,17 @@ fn start_api_server() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // 初始化日志
-    tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::INFO)
-        .init();
+    // 桌面端统一写按天滚动文件日志，避免 release 无控制台时丢失全部诊断信息。
+    let log_dir = rust_yu_lib::modules::common::logging::init_desktop_logging(true);
+    let is_admin = rust_yu_lib::utils::ensure_running_as_administrator().is_ok();
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        pid = std::process::id(),
+        arch = std::env::consts::ARCH,
+        is_admin = is_admin,
+        log_dir = %log_dir.display(),
+        "Rust Yu Tauri 进程启动"
+    );
 
     // 启动 HTTP API 服务器（用于开发模式）
     // 也可以通过环境变量 RUST_YU_API_PORT 来指定端口
@@ -231,7 +238,10 @@ pub fn run() {
             clean_uninstall_residues,
             finish_uninstall,
             cancel_uninstall,
+            dismiss_uninstall,
             get_uninstall_job,
+            log_frontend_event,
+            get_log_directory,
             get_reports,
             get_report,
             export_report,

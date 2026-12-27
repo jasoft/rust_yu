@@ -149,6 +149,35 @@ impl UninstallCoordinator {
         Ok(())
     }
 
+    /// 释放并结束非执行中的卸载任务，确保用户随时可以退出向导而不会因为
+    /// 残留的 AwaitingCleanupConfirmation / Planned / Failed 状态阻塞下次卸载。
+    pub fn dismiss_job(&self, job_id: &str) -> Result<Option<UninstallJob>, UninstallError> {
+        let mut state = self.lock_state()?;
+        if state.operation_in_flight {
+            if let Some(cancellation) = state.cancellation.as_ref() {
+                cancellation.store(true, Ordering::SeqCst);
+            }
+            return Err(UninstallError::new(
+                UninstallErrorCode::JobConflict,
+                "卸载操作正在执行，已尝试停止；请稍候再关闭",
+            ));
+        }
+        let Some(current) = state.active_job.as_ref() else {
+            return Ok(None);
+        };
+        if current.snapshot.job_id.0 != job_id {
+            return Ok(None);
+        }
+        let mut job = state.active_job.take().expect("active_job checked above");
+        state.cancellation = None;
+        if !job.phase.is_terminal() {
+            let _ = rust_yu_lib::application::uninstall::UninstallStateMachine::new(&mut job)
+                .cancel();
+            return Ok(Some(job));
+        }
+        Ok(None)
+    }
+
     fn lock_state(&self) -> Result<std::sync::MutexGuard<'_, CoordinatorState>, UninstallError> {
         self.state.lock().map_err(|_| {
             UninstallError::new(UninstallErrorCode::JobConflict, "卸载任务状态锁已损坏")
@@ -268,5 +297,26 @@ mod tests {
             .expect("in-flight scan should accept cancellation");
 
         assert!(token.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn dismiss_job_releases_non_running_jobs_so_next_uninstall_is_not_blocked() {
+        let coordinator = UninstallCoordinator::new();
+        coordinator.begin_plan().expect("slot should be available");
+        let mut job = planned_job();
+        let job_id = job.snapshot.job_id.0.clone();
+        job.phase = UninstallPhase::AwaitingCleanupConfirmation;
+        coordinator.commit_plan(job).expect("plan should commit");
+
+        let dismissed = coordinator
+            .dismiss_job(&job_id)
+            .expect("idle job should be dismissable")
+            .expect("non-terminal job should return cancelled snapshot");
+        assert_eq!(dismissed.phase, UninstallPhase::Cancelled);
+
+        // 释放后立即可开启下一次卸载，不再报“已有未完成的卸载任务”
+        coordinator
+            .begin_plan()
+            .expect("dismissed job should release slot");
     }
 }

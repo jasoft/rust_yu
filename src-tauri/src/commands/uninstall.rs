@@ -54,13 +54,18 @@ pub async fn plan_uninstall(
     coordinator: State<'_, UninstallCoordinator>,
     request: PlanUninstallRequest,
 ) -> Result<UninstallJobResponse, CommandError> {
+    tracing::info!(program_id = %request.program_id, "收到卸载计划请求");
     require_administrator()?;
-    coordinator.begin_plan().map_err(CommandError::from)?;
+    coordinator.begin_plan().map_err(|error| {
+        tracing::warn!(program_id = %request.program_id, error = %error, "拒绝开启卸载计划");
+        CommandError::from(error)
+    })?;
     let port = ProductionUninstallPort::default();
     let result = run_plan_uninstall(&port, &request.program_id).await;
     let job = match result {
         Ok(job) => job,
         Err(error) => {
+            tracing::warn!(program_id = %request.program_id, error = %error, "生成卸载计划失败");
             let _ = coordinator.abort_plan();
             return Err(CommandError::from(error));
         }
@@ -68,6 +73,12 @@ pub async fn plan_uninstall(
     coordinator
         .commit_plan(job.clone())
         .map_err(CommandError::from)?;
+    tracing::info!(
+        job_id = %job.snapshot.job_id.0,
+        program = %job.snapshot.program.name,
+        route = %job.snapshot.route,
+        "卸载计划已提交"
+    );
     emit_job_events(&app, &job);
     Ok(UninstallJobResponse { job })
 }
@@ -78,21 +89,51 @@ pub async fn execute_uninstall(
     coordinator: State<'_, UninstallCoordinator>,
     request: ExecuteUninstallRequest,
 ) -> Result<UninstallJobResponse, CommandError> {
+    tracing::info!(
+        job_id = %request.job_id,
+        timeout_secs = request.timeout_secs,
+        "开始执行卸载与残留扫描"
+    );
     require_administrator()?;
     let mut job = coordinator
         .begin_operation(&request.job_id, UninstallPhase::Planned)
-        .map_err(CommandError::from)?;
+        .map_err(|error| {
+            tracing::warn!(job_id = %request.job_id, error = %error, "无法开始执行卸载");
+            CommandError::from(error)
+        })?;
     let cancellation = coordinator
         .cancellation_token(&request.job_id)
         .map_err(CommandError::from)?;
     let port = ProductionUninstallPort::with_cancellation(cancellation);
     let result = run_execute_uninstall(&port, &mut job, request.timeout_secs, |event| {
+        tracing::info!(
+            job_id = %event.job_id.0,
+            sequence = event.sequence,
+            phase = ?event.phase,
+            payload = ?event.payload,
+            "卸载任务阶段事件"
+        );
         emit_job_event(&app, event);
     })
     .await;
     coordinator
         .commit_operation(job.clone())
         .map_err(CommandError::from)?;
+    if let Err(error) = &result {
+        tracing::error!(
+            job_id = %request.job_id,
+            phase = ?job.phase,
+            error = %error,
+            "执行卸载或扫描残留失败"
+        );
+    } else {
+        tracing::info!(
+            job_id = %request.job_id,
+            phase = ?job.phase,
+            traces_found = job.residue_review.traces.len(),
+            "执行卸载与残留扫描结束"
+        );
+    }
     finalize_job_result(result, &job)?;
     Ok(UninstallJobResponse { job })
 }
@@ -103,18 +144,50 @@ pub async fn clean_uninstall_residues(
     coordinator: State<'_, UninstallCoordinator>,
     request: CleanUninstallResiduesRequest,
 ) -> Result<UninstallJobResponse, CommandError> {
+    tracing::info!(
+        job_id = %request.job_id,
+        selected_count = request.selection.trace_ids.len(),
+        confirm = request.selection.confirm,
+        "开始清理已确认残留"
+    );
     require_administrator()?;
     let mut job = coordinator
         .begin_operation(&request.job_id, UninstallPhase::AwaitingCleanupConfirmation)
-        .map_err(CommandError::from)?;
+        .map_err(|error| {
+            tracing::warn!(job_id = %request.job_id, error = %error, "拒绝清理残留请求");
+            CommandError::from(error)
+        })?;
     let port = ProductionUninstallPort::default();
     let result = run_clean_uninstall_residues(&port, &mut job, request.selection, |event| {
+        tracing::info!(
+            job_id = %event.job_id.0,
+            sequence = event.sequence,
+            phase = ?event.phase,
+            payload = ?event.payload,
+            "残留清理阶段事件"
+        );
         emit_job_event(&app, event);
     })
     .await;
     coordinator
         .commit_operation(job.clone())
         .map_err(CommandError::from)?;
+    if let Err(error) = &result {
+        tracing::error!(
+            job_id = %request.job_id,
+            phase = ?job.phase,
+            error = %error,
+            "残留清理命令失败"
+        );
+    } else {
+        tracing::info!(
+            job_id = %request.job_id,
+            phase = ?job.phase,
+            remaining_traces = job.residue_review.traces.len(),
+            outcome = ?job.outcome,
+            "残留清理阶段结束"
+        );
+    }
     finalize_job_result(result, &job)?;
     Ok(UninstallJobResponse { job })
 }
@@ -125,10 +198,14 @@ pub async fn finish_uninstall(
     coordinator: State<'_, UninstallCoordinator>,
     request: FinishUninstallRequest,
 ) -> Result<UninstallJobResponse, CommandError> {
+    tracing::info!(job_id = %request.job_id, "用户选择跳过清理并完成卸载");
     require_administrator()?;
     let mut job = coordinator
         .begin_operation(&request.job_id, UninstallPhase::AwaitingCleanupConfirmation)
-        .map_err(CommandError::from)?;
+        .map_err(|error| {
+            tracing::warn!(job_id = %request.job_id, error = %error, "拒绝完成卸载请求");
+            CommandError::from(error)
+        })?;
     let port = ProductionUninstallPort::default();
     let result = run_clean_uninstall_residues(
         &port,
@@ -169,9 +246,37 @@ pub fn cancel_uninstall(
     coordinator: State<'_, UninstallCoordinator>,
     request: CancelUninstallRequest,
 ) -> Result<(), CommandError> {
+    tracing::info!(job_id = %request.job_id, "请求取消正在运行的卸载扫描");
     coordinator
         .request_cancellation(&request.job_id)
-        .map_err(CommandError::from)
+        .map_err(|error| {
+            tracing::warn!(job_id = %request.job_id, error = %error, "取消卸载请求未生效");
+            CommandError::from(error)
+        })
+}
+
+#[tauri::command]
+pub fn dismiss_uninstall(
+    coordinator: State<'_, UninstallCoordinator>,
+    request: CancelUninstallRequest,
+) -> Result<(), CommandError> {
+    tracing::info!(job_id = %request.job_id, "关闭卸载向导并释放卸载任务");
+    let dismissed = coordinator
+        .dismiss_job(&request.job_id)
+        .map_err(|error| {
+            tracing::warn!(job_id = %request.job_id, error = %error, "释放卸载任务失败");
+            CommandError::from(error)
+        })?;
+    if let Some(job) = dismissed {
+        if let Err(error) = rust_yu_lib::reporter::history::save_job_report(&job) {
+            tracing::warn!(
+                job_id = %job.snapshot.job_id.0,
+                error = %error,
+                "保存已退出卸载任务的报告失败"
+            );
+        }
+    }
+    Ok(())
 }
 
 fn emit_job_event(app: &AppHandle, event: &UninstallEvent) {
