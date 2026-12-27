@@ -1,6 +1,6 @@
 # Rust Yu Windows 分发说明
 
-Rust Yu 提供两种发布形态：NSIS 安装版和便携 ZIP。两者共用同一个 Tauri GUI 和 Rust 工作流；区别只在启动器如何管理应用自身的状态和升级入口。
+Rust Yu 提供三种发布形态：NSIS 安装版、便携 ZIP 和 Scoop 便携包。三者共用同一个 Tauri GUI 和 Rust 工作流；区别只在启动器如何管理应用自身的状态和升级入口。
 
 ## 安装版
 
@@ -27,6 +27,31 @@ npx tauri build --target x86_64-pc-windows-msvc --bundles nsis
 - 启动过程中不创建 Rust Yu 的管理员计划任务，也不依赖安装目录注册表配置。
 
 便携版必须放在用户可写的本地目录。启动器会拒绝把 `data\` 解析为符号链接或普通文件，并用独立的实例互斥体命名空间隔离同一用户下的安装版。图标缓存同时受 Tauri `$RESOURCE/data/icon-cache/**/*` 资产范围保护。
+
+## Scoop 包（便携 GUI）
+
+先使用 Tauri CLI 构建包含内嵌前端的 x64 release 可执行文件（不要仅运行不带 `custom-protocol` 的 `cargo build --release`）：
+
+```powershell
+Set-Location .\src-tauri
+npx tauri build --target x86_64-pc-windows-msvc --no-bundle
+```
+
+再从仓库根目录运行 Scoop 打包脚本：
+
+```powershell
+.\tools\release\package-scoop.ps1
+```
+
+脚本会校验 EXE 的 PE 架构为 AMD64（`0x8664`），并输出：
+
+- `dist\scoop\rust-yu-<version>-windows-x64.zip`（含 `rust-yu-tauri.exe`、`portable.flag`、`rust-yu.ps1` 和 `README.txt`）及 `.sha256` 校验文件；
+- `dist\scoop\install-local.ps1` 与 `dist\scoop\README.txt`：将整个 `dist\scoop\` 目录复制到另一台 Windows 10/11 机器后，执行 `.\install-local.ps1` 即可通过 Scoop 离线安装；
+- `bucket\rust-yu.json`：面向 `jasoft/rust_yu` 的 GitHub Release Scoop 清单（推送该清单并上传对应 Release ZIP 后，可在任意机器执行 `scoop bucket add rust-yu https://github.com/jasoft/rust_yu` 和 `scoop install rust-yu`）。
+
+由于 `bootstrap.rs` 拒绝便携版 `data\` 为符号链接或 Junction，Scoop 清单不使用 `persist`，而是通过 `post_install` 与 `pre_uninstall` 钩子在真实目录 `$dir\data` 与 `$persist_dir\data` 之间自动迁移数据。命令行 shim 通过 `rust-yu.ps1` 调用 `Start-Process`，以正常触发 UAC 提权，避免直接 shim `requireAdministrator` EXE 产生错误 `740`。
+
+如果目标 Windows 10 机器未预装 Microsoft Edge WebView2 Runtime，可先执行 `scoop install extras/webview2` 或 `winget install Microsoft.EdgeWebView2Runtime`。
 
 ## 架构和兼容性
 
