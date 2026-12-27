@@ -6,7 +6,7 @@
   "architecture": {
     "64bit": {
       "url": "https://github.com/jasoft/rust_yu/releases/download/v0.1.3/rust-yu-0.1.3-windows-x64.zip",
-      "hash": "eabec167083f9d71f3691c173c73697427c06a590da5f1c4872626029b286dc0"
+      "hash": "af800a238fb227aaa64e8010a69e090aab7d9ff68aa7cb6033e4fed2b77f6f44"
     }
   },
   "bin": [
