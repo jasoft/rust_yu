@@ -74,7 +74,10 @@ where
 {
     require_phase(job, UninstallPhase::Planned)?;
 
-    let current = port.resolve_program_by_id(&job.snapshot.program.id).await?;
+    let current = match port.resolve_program_by_id(&job.snapshot.program.id).await {
+        Ok(program) => program,
+        Err(error) => return fail_job_with_progress(job, error, &mut on_event),
+    };
     if fingerprint_program(&current) != job.snapshot.fingerprint {
         return fail_job_with_progress(
             job,
@@ -776,6 +779,85 @@ mod tests {
                 crate::application::uninstall::UninstallPhase::ScanningResidues,
                 crate::application::uninstall::UninstallPhase::AwaitingCleanupConfirmation,
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_failure_during_execute_marks_job_failed() {
+        #[derive(Clone)]
+        struct MissingOnExecutePort(FakePort);
+
+        #[async_trait]
+        impl UninstallPort for MissingOnExecutePort {
+            async fn resolve_program_by_id(
+                &self,
+                program_id: &str,
+            ) -> Result<InstalledProgram, UninstallError> {
+                if self
+                    .0
+                    .calls
+                    .lock()
+                    .expect("test mutex should not be poisoned")
+                    .contains(&"resolve")
+                {
+                    return Err(UninstallError::new(
+                        UninstallErrorCode::JobNotFound,
+                        "程序在执行前已消失",
+                    ));
+                }
+                self.0.resolve_program_by_id(program_id).await
+            }
+            async fn save_snapshot(
+                &self,
+                program: &InstalledProgram,
+            ) -> Result<(), UninstallError> {
+                self.0.save_snapshot(program).await
+            }
+            async fn ensure_administrator(&self) -> Result<(), UninstallError> {
+                self.0.ensure_administrator().await
+            }
+            async fn run_uninstaller(
+                &self,
+                program: &InstalledProgram,
+                timeout_secs: u64,
+            ) -> Result<UninstallerExecution, UninstallError> {
+                self.0.run_uninstaller(program, timeout_secs).await
+            }
+            async fn verify_removal(
+                &self,
+                program: &InstalledProgram,
+                timeout_secs: u64,
+            ) -> Result<RemovalVerification, UninstallError> {
+                self.0.verify_removal(program, timeout_secs).await
+            }
+            async fn scan_residues(
+                &self,
+                program: &InstalledProgram,
+            ) -> Result<Vec<Trace>, UninstallError> {
+                self.0.scan_residues(program).await
+            }
+            async fn clean_traces(
+                &self,
+                traces: &[Trace],
+            ) -> Result<Vec<CleanedTrace>, UninstallError> {
+                self.0.clean_traces(traces).await
+            }
+            async fn invalidate_cache(&self, program_id: &str) -> Result<(), UninstallError> {
+                self.0.invalidate_cache(program_id).await
+            }
+        }
+
+        let port = MissingOnExecutePort(FakePort::new());
+        let mut job = plan_uninstall(&port, "demo-id")
+            .await
+            .expect("initial plan should succeed");
+        let err = execute_uninstall(&port, &mut job, 1)
+            .await
+            .expect_err("missing program during execute must return error");
+        assert_eq!(err.code, UninstallErrorCode::JobNotFound);
+        assert_eq!(
+            job.phase,
+            crate::application::uninstall::UninstallPhase::Failed
         );
     }
 

@@ -14,11 +14,17 @@ interface BatchUninstallState {
   active: boolean;
   paused: boolean;
   cancelRequested: boolean;
+  currentJobId: string | null;
   error: string | null;
   startQueue: (programs: InstalledProgram[]) => Promise<void>;
   pauseQueue: () => void;
-  resumeQueue: () => void;
+  resumeQueue: () => Promise<void>;
   cancelQueue: () => void;
+  applyResidueCleanup: (
+    programId: string,
+    cleanedIds: ReadonlySet<string>,
+    bytesFreed: number,
+  ) => void;
   reset: () => void;
 }
 
@@ -78,26 +84,43 @@ export const useBatchUninstallStore = create<BatchUninstallState>((set, get) => 
     }));
   };
 
+  const dismissJobQuietly = async (jobId: string | null) => {
+    if (!jobId) return;
+    try {
+      await invoke("dismiss_uninstall", { request: { job_id: jobId } });
+    } catch {
+      // 任务可能已进入终态或已被协调器释放；尽力清理只为避免非终态残留阻塞后续项。
+    }
+  };
+
   const pauseForConflict = (programId: string, error: QueueError) => {
     patchItem(programId, { status: "queued", message: null, error: null });
-    set({ active: false, paused: true, error: t("stores.batchuninstall.message_003", { value0: error.message }) });
+    set({
+      active: false,
+      paused: true,
+      currentJobId: null,
+      error: t("stores.batchuninstall.message_003", { value0: error.message }),
+    });
   };
 
   const stopForAdministratorError = (programId: string, error: QueueError) => {
-    patchItem(programId, { status: "failed", message: error.message, error: error.message });
+    patchItem(programId, { status: "failed", message: null, error: error.message });
     cancelQueuedItems(t("stores.batchuninstall.message_004"));
-    set({ active: false, paused: false, error: error.message });
+    set({ active: false, paused: false, currentJobId: null, error: error.message });
   };
 
   const finishItemFromJob = (programId: string, job: UninstallJob, message?: string) => {
     const traces = job.residue_review.traces;
     const outcome = job.outcome;
+    const completed = job.phase === "completed";
+    const resolvedMessage = message ?? jobMessage(job);
     patchItem(programId, {
-      status: job.phase === "completed" ? "completed" : "failed",
+      status: completed ? "completed" : "failed",
       job_id: job.snapshot.job_id,
       job,
-      message: message ?? jobMessage(job),
-      error: job.phase === "completed" ? null : jobMessage(job),
+      // 失败项仅将具体原因放在 error 字段，避免UI在同一行重复渲染两遍相同文本。
+      message: completed ? resolvedMessage : null,
+      error: completed ? null : resolvedMessage,
       traces_found: outcome?.traces_found ?? traces.length,
       traces,
       bytes_freed: outcome?.bytes_freed ?? 0,
@@ -138,13 +161,30 @@ export const useBatchUninstallStore = create<BatchUninstallState>((set, get) => 
           stopForAdministratorError(current.program.id, details);
           return;
         }
-        patchItem(current.program.id, { status: "failed", message: details.message, error: details.message });
+        patchItem(current.program.id, { status: "failed", message: null, error: details.message });
         continue;
       }
 
+      const jobId = planned.job.snapshot.job_id;
+      // plan_uninstall 等待期间若用户已点击取消，必须立即释放刚创建的计划，
+      // 严禁继续调用 execute_uninstall 卸载程序。
+      if (get().cancelRequested) {
+        await dismissJobQuietly(jobId);
+        patchItem(current.program.id, {
+          status: "cancelled",
+          job_id: jobId,
+          job: planned.job,
+          message: t("stores.batchuninstall.message_005"),
+          error: null,
+        });
+        cancelQueuedItems(t("stores.batchuninstall.message_005"));
+        break;
+      }
+
+      set({ currentJobId: jobId });
       patchItem(current.program.id, {
         status: "running",
-        job_id: planned.job.snapshot.job_id,
+        job_id: jobId,
         job: planned.job,
         message: t("stores.batchuninstall.message_007"),
       });
@@ -152,20 +192,25 @@ export const useBatchUninstallStore = create<BatchUninstallState>((set, get) => 
       let executed: UninstallJobResponse;
       try {
         executed = await invoke<UninstallJobResponse>("execute_uninstall", {
-          request: { job_id: planned.job.snapshot.job_id, timeout_secs: 120 },
+          request: { job_id: jobId, timeout_secs: 120 },
         });
       } catch (error) {
+        set({ currentJobId: null });
         const details = describeError(error);
         if (details.code === "job_conflict") {
           pauseForConflict(current.program.id, details);
           return;
         }
-        patchItem(current.program.id, { status: "failed", message: details.message, error: details.message });
+        // execute_uninstall 若在进入终态前抛错，需主动释放协调器槽位，
+        // 避免后续所有队列项永久陷入 job_conflict 死锁。
+        await dismissJobQuietly(jobId);
+        patchItem(current.program.id, { status: "failed", message: null, error: details.message });
         continue;
       }
 
       let job = executed.job;
       if (job.phase === "failed" || job.phase === "cancelled") {
+        set({ currentJobId: null });
         finishItemFromJob(current.program.id, job);
         continue;
       }
@@ -185,21 +230,24 @@ export const useBatchUninstallStore = create<BatchUninstallState>((set, get) => 
           });
           job = finished.job;
         } catch (error) {
+          set({ currentJobId: null });
           const details = describeError(error);
           if (details.code === "job_conflict") {
             pauseForConflict(current.program.id, details);
             return;
           }
-          patchItem(current.program.id, { status: "failed", message: details.message, error: details.message });
+          await dismissJobQuietly(job.snapshot.job_id);
+          patchItem(current.program.id, { status: "failed", message: null, error: details.message });
           continue;
         }
       }
 
+      set({ currentJobId: null });
       finishItemFromJob(current.program.id, job);
     }
 
     if (get().cancelRequested) cancelQueuedItems(t("stores.batchuninstall.message_005"));
-    set({ active: false, paused: false });
+    set({ active: false, paused: false, currentJobId: null });
   };
 
   return {
@@ -207,6 +255,7 @@ export const useBatchUninstallStore = create<BatchUninstallState>((set, get) => 
     active: false,
     paused: false,
     cancelRequested: false,
+    currentJobId: null,
     error: null,
 
     startQueue: async (programs) => {
@@ -216,6 +265,7 @@ export const useBatchUninstallStore = create<BatchUninstallState>((set, get) => 
         active: true,
         paused: false,
         cancelRequested: false,
+        currentJobId: null,
         error: null,
       });
       await runQueue();
@@ -225,29 +275,61 @@ export const useBatchUninstallStore = create<BatchUninstallState>((set, get) => 
       if (get().active) set({ paused: true });
     },
 
-    resumeQueue: () => {
+    resumeQueue: async () => {
       if (get().active) {
         set({ paused: false, error: null });
         return;
       }
       if (get().items.some((item) => item.status === "queued")) {
         set({ active: true, paused: false, cancelRequested: false, error: null });
-        void runQueue();
+        await runQueue();
       }
     },
 
     cancelQueue: () => {
       if (get().active) {
+        const runningJobId = get().currentJobId;
         set({ cancelRequested: true, paused: false });
+        if (runningJobId) {
+          // 尝试通知后端中断可取消的残留扫描阶段；若正处于原厂卸载器阶段，
+          // 后端会安全忽略或拒绝，队列会在当前项完成后停止后续项。
+          void invoke("cancel_uninstall", { request: { job_id: runningJobId } }).catch(() => undefined);
+        }
       } else {
         cancelQueuedItems(t("stores.batchuninstall.message_005"));
-        set({ paused: false, cancelRequested: true });
+        set({ paused: false, cancelRequested: true, currentJobId: null });
       }
+    },
+
+    applyResidueCleanup: (programId, cleanedIds, bytesFreed) => {
+      set((state) => ({
+        items: state.items.map((item) => {
+          if (item.program.id !== programId) return item;
+          const remainingTraces = item.traces.filter((trace) => !cleanedIds.has(trace.id));
+          const removedCount = item.traces.length - remainingTraces.length;
+          return {
+            ...item,
+            traces: remainingTraces,
+            traces_found: remainingTraces.length,
+            bytes_freed: item.bytes_freed + bytesFreed,
+            message: remainingTraces.length > 0
+              ? t("apps.batch.residues_cleaned", { value0: removedCount, value1: remainingTraces.length })
+              : t("stores.batchuninstall.message_002"),
+          };
+        }),
+      }));
     },
 
     reset: () => {
       if (get().active) return;
-      set({ items: [], active: false, paused: false, cancelRequested: false, error: null });
+      set({
+        items: [],
+        active: false,
+        paused: false,
+        cancelRequested: false,
+        currentJobId: null,
+        error: null,
+      });
     },
   };
 });

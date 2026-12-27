@@ -191,4 +191,132 @@ describe("batch uninstall queue", () => {
     expect(useBatchUninstallStore.getState().items[0].status).toBe("completed");
     expect(useBatchUninstallStore.getState().active).toBe(false);
   });
+
+  it("dismisses planned job and skips execute_uninstall when cancelled during planning", async () => {
+    const first = program("first");
+    const second = program("second");
+    let resolvePlan!: (value: UninstallJobResponse) => void;
+    const calls: string[] = [];
+
+    mockedInvoke.mockImplementation((command) => {
+      calls.push(command);
+      if (command === "plan_uninstall") {
+        return new Promise<UninstallJobResponse>((resolve) => {
+          resolvePlan = resolve;
+        });
+      }
+      return Promise.resolve(null);
+    });
+
+    const running = useBatchUninstallStore.getState().startQueue([first, second]);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    useBatchUninstallStore.getState().cancelQueue();
+    resolvePlan(makeJob(first, "job-first", "planned"));
+    await running;
+
+    expect(calls).toEqual(["plan_uninstall", "dismiss_uninstall"]);
+    expect(useBatchUninstallStore.getState().items.map((item) => item.status)).toEqual([
+      "cancelled",
+      "cancelled",
+    ]);
+    expect(useBatchUninstallStore.getState().currentJobId).toBeNull();
+  });
+
+  it("dismisses coordinator job after execute_uninstall throws so next item does not deadlock", async () => {
+    const first = program("first");
+    const second = program("second");
+    let activeJobId: string | null = null;
+    const calls: string[] = [];
+
+    mockedInvoke.mockImplementation(async (command, args) => {
+      const payload = args as { request?: { program_id?: string; job_id?: string } } | undefined;
+      calls.push(command);
+      if (command === "plan_uninstall") {
+        if (activeJobId) throw { code: "job_conflict", message: "已有未完成的卸载任务" };
+        const id = payload?.request?.program_id ?? "";
+        activeJobId = `job-${id}`;
+        return makeJob(id === first.id ? first : second, activeJobId, "planned");
+      }
+      if (command === "execute_uninstall") {
+        if (payload?.request?.job_id === "job-first") {
+          throw { code: "job_not_found", message: "未找到指定程序" };
+        }
+        activeJobId = null;
+        return makeJob(second, payload?.request?.job_id ?? "", "completed");
+      }
+      if (command === "dismiss_uninstall") {
+        if (payload?.request?.job_id === activeJobId) activeJobId = null;
+        return null;
+      }
+      throw new Error(`unexpected command: ${command}`);
+    });
+
+    await useBatchUninstallStore.getState().startQueue([first, second]);
+
+    expect(calls).toEqual([
+      "plan_uninstall",
+      "execute_uninstall",
+      "dismiss_uninstall",
+      "plan_uninstall",
+      "execute_uninstall",
+    ]);
+    const items = useBatchUninstallStore.getState().items;
+    expect(items[0].status).toBe("failed");
+    expect(items[0].error).toBe("未找到指定程序");
+    expect(items[0].message).toBeNull();
+    expect(items[1].status).toBe("completed");
+  });
+
+  it("requests backend cancellation when cancelled during execute_uninstall", async () => {
+    const first = program("first");
+    let resolveExecute!: (value: UninstallJobResponse) => void;
+    const calls: string[] = [];
+
+    mockedInvoke.mockImplementation((command) => {
+      calls.push(command);
+      if (command === "plan_uninstall") return Promise.resolve(makeJob(first, "job-first", "planned"));
+      if (command === "execute_uninstall") {
+        return new Promise<UninstallJobResponse>((resolve) => {
+          resolveExecute = resolve;
+        });
+      }
+      return Promise.resolve(null);
+    });
+
+    const running = useBatchUninstallStore.getState().startQueue([first]);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    useBatchUninstallStore.getState().cancelQueue();
+    resolveExecute(makeJob(first, "job-first", "cancelled"));
+    await running;
+
+    expect(calls).toContain("cancel_uninstall");
+    expect(useBatchUninstallStore.getState().currentJobId).toBeNull();
+  });
+
+  it("updates remaining traces and freed bytes after manual residue review cleanup", () => {
+    const first = program("first");
+    const traceA = makeTrace(first.name, "trace-a");
+    const traceB = makeTrace(first.name, "trace-b");
+    useBatchUninstallStore.setState({
+      items: [
+        {
+          program: first,
+          status: "completed",
+          job_id: "job-first",
+          job: null,
+          message: "已完成主体卸载，保留 2 项残留待审核",
+          error: null,
+          traces_found: 2,
+          traces: [traceA, traceB],
+          bytes_freed: 0,
+        },
+      ],
+    });
+
+    useBatchUninstallStore.getState().applyResidueCleanup(first.id, new Set(["trace-a"]), 2048);
+    const updated = useBatchUninstallStore.getState().items[0];
+    expect(updated.traces_found).toBe(1);
+    expect(updated.traces.map((trace) => trace.id)).toEqual(["trace-b"]);
+    expect(updated.bytes_freed).toBe(2048);
+  });
 });

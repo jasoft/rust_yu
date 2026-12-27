@@ -223,6 +223,43 @@ function isTauriRuntime() {
   return "__TAURI_INTERNALS__" in window;
 }
 
+function toPreviewInstalledProgram(program: UiProgram): InstalledProgram {
+  return program.source ?? {
+    id: program.id,
+    name: program.name,
+    publisher: program.publisher,
+    version: program.version,
+    install_date: null,
+    last_used: null,
+    is_broken_installation: false,
+    install_location: program.location === "—" ? null : program.location,
+    uninstall_string: `"${program.location}\\uninstall.exe"`,
+    quiet_uninstall_string: null,
+    uninstall_registry_key_path: null,
+    install_source: "registry",
+    uninstall_kind: "legacy",
+    size: null,
+    icon_path: null,
+    icon_cache_path_32: null,
+    icon_cache_path_large: null,
+    size_last_updated_at: null,
+    icon_data_url: null,
+    icon_data_url_32: null,
+    icon_data_url_48: null,
+    estimated_size: null,
+    display_version: program.version,
+    url_info_about: null,
+    help_link: null,
+    install_date_source: "preview",
+    install_date_confidence: "low",
+    icon_source: "none",
+    icon_confidence: "low",
+    size_source: "preview",
+    size_confidence: "low",
+    metadata_confidence: "low",
+  };
+}
+
 function toUiProgram(program: InstalledProgram): UiProgram {
   return {
     id: program.id,
@@ -327,6 +364,8 @@ export default function App() {
   const resetBatchQueue = useBatchUninstallStore((state) => state.reset);
   const [batchSelectedIds, setBatchSelectedIds] = useState<Set<string>>(new Set());
   const [batchOpen, setBatchOpen] = useState(false);
+  const [reviewingBatchProgramId, setReviewingBatchProgramId] = useState<string | null>(null);
+  const [batchReviewProgram, setBatchReviewProgram] = useState<UiProgram | null>(null);
   const [forceOpen, setForceOpen] = useState(false);
   const [startupForceTarget, setStartupForceTarget] = useState<string | null>(null);
   const [brokenDialogProgram, setBrokenDialogProgram] = useState<UiProgram | null>(null);
@@ -420,7 +459,13 @@ export default function App() {
   }, []);
 
   useTauriEvent<UninstallJobEvent>("uninstall-job-progress", (payload) => {
-    if (uninstallJob && payload.job_id !== uninstallJob.snapshot.job_id) return;
+    const activeSingleJobId = useProgramsStore.getState().uninstallJob?.snapshot.job_id;
+    const isBatchJob = useBatchUninstallStore.getState().items.some(
+      (item) => item.job_id === payload.job_id,
+    );
+    // 只有当前单选卸载向导自己的 job_id 才能推进向导界面；
+    // 批量队列复用相同的后端命令，绝不能让它的进度事件劫持主界面。
+    if (!activeSingleJobId || isBatchJob || payload.job_id !== activeSingleJobId) return;
     setLogs((current) => [...current, formatUninstallEventLog(payload)]);
     setStage((current) => isAnalysisWorkflowStage(current)
       ? current
@@ -447,9 +492,7 @@ export default function App() {
 
   const sourcePrograms = isTauriRuntime()
     ? programs
-    : mockPrograms
-        .map((program) => program.source)
-        .filter((program): program is InstalledProgram => Boolean(program));
+    : mockPrograms.map(toPreviewInstalledProgram);
   const visibleSourcePrograms = isTauriRuntime()
     ? filterPrograms(sourcePrograms, sourceFilter, query)
     : [];
@@ -466,7 +509,7 @@ export default function App() {
   const completedProgram = uninstallJob
     ? toUiProgram(uninstallJob.snapshot.program)
     : selectedProgram;
-  const workflowProgram = completedProgram ?? selectedProgram;
+  const workflowProgram = batchReviewProgram ?? completedProgram ?? selectedProgram;
   const uninstallFlowActive = activeNav === "apps" && stage !== "apps";
   const activeAnalysisStage = isAnalysisWorkflowStage(stage) ? stage : null;
   const activeUninstallStage = !isAnalysisWorkflowStage(stage) && stage !== "apps" ? stage : null;
@@ -474,6 +517,8 @@ export default function App() {
     ? countProgramsBySource(programs)
     : { all: mockPrograms.length, registry: mockPrograms.length, msi: 0, store: 0 };
   const selectedBatchPrograms = sourcePrograms.filter((program) => batchSelectedIds.has(program.id));
+  const runnableBatchPrograms = selectedBatchPrograms.filter((program) => hasUsableUninstallCommand(program));
+  const batchHasItems = batchItems.length > 0;
 
   const toggleBatchSelection = (programId: string) => {
     if (batchActive) return;
@@ -485,6 +530,20 @@ export default function App() {
     });
   };
 
+  const toggleBatchSelectionForVisible = (visibleIds: string[]) => {
+    if (batchActive || visibleIds.length === 0) return;
+    setBatchSelectedIds((current) => {
+      const allSelected = visibleIds.every((id) => current.has(id));
+      const next = new Set(current);
+      if (allSelected) {
+        for (const id of visibleIds) next.delete(id);
+      } else {
+        for (const id of visibleIds) next.add(id);
+      }
+      return next;
+    });
+  };
+
   const changeDeveloperMode = (enabled: boolean) => {
     setDeveloperModeEnabled(enabled);
     setDeveloperMode(enabled);
@@ -492,7 +551,7 @@ export default function App() {
   };
 
   const openBatchUninstall = () => {
-    if (batchActive || batchPaused) {
+    if (batchActive || batchPaused || batchHasItems) {
       setBatchOpen(true);
       return;
     }
@@ -501,12 +560,42 @@ export default function App() {
     setBatchOpen(true);
   };
 
-  const startBatchUninstall = async () => {
-    if (!isTauriRuntime() || selectedBatchPrograms.length === 0) return;
-    await startBatchQueue(selectedBatchPrograms);
-    if (useBatchUninstallStore.getState().items.some((item) => item.status === "completed")) {
+  const refreshAfterBatchIfNeeded = () => {
+    if (isTauriRuntime() && useBatchUninstallStore.getState().items.some((item) => item.status === "completed")) {
       void reloadPrograms({ refresh: true });
     }
+  };
+
+  const startBatchUninstall = async () => {
+    if (!isTauriRuntime() || runnableBatchPrograms.length === 0) return;
+    await startBatchQueue(runnableBatchPrograms);
+    refreshAfterBatchIfNeeded();
+  };
+
+  const resumeBatchUninstall = async () => {
+    await resumeBatchQueue();
+    refreshAfterBatchIfNeeded();
+  };
+
+  const reviewBatchResidues = (item: BatchUninstallItem) => {
+    if (item.traces.length === 0) return;
+    setBatchOpen(false);
+    setReviewingBatchProgramId(item.program.id);
+    setBatchReviewProgram(toUiProgram(item.program));
+    setScanMode("deep-analysis");
+    setStage("analysis-review");
+    setTraces(item.traces);
+    // 批量残留审核沿用保守边界：默认不勾选任何项，由用户逐项确认后再清理。
+    setSelectedTraceIds(new Set());
+    setCleanResults([]);
+    setSkipCleanupFailure(null);
+    setLogs([]);
+    useProgramsStore.setState({
+      traces: item.traces,
+      scanCoverage: [],
+      cleanResults: [],
+      error: null,
+    });
   };
 
   const closeBatchUninstall = () => {
@@ -643,6 +732,13 @@ export default function App() {
       const results = await cleanTraces(true, selectedTraceIds);
       setCleanupPending(false);
       if (results.length === 0) return;
+      if (reviewingBatchProgramId) {
+        const cleanedIds = new Set(results.filter((item) => item.success).map((item) => item.trace_id));
+        const bytesFreed = results
+          .filter((item) => item.success)
+          .reduce((sum, item) => sum + item.bytes_freed, 0);
+        useBatchUninstallStore.getState().applyResidueCleanup(reviewingBatchProgramId, cleanedIds, bytesFreed);
+      }
       // 必须同步写入本地 cleanResults，否则完成页始终按空数组渲染成“未清理任何项目”，
       // 掩盖真实的清理失败原因（例如备份失败或权限错误）。
       setCleanResults(results);
@@ -734,6 +830,8 @@ export default function App() {
     setLogs([]);
     setTraces([]);
     setSelectedTraceIds(new Set());
+    setReviewingBatchProgramId(null);
+    setBatchReviewProgram(null);
     resetUninstall();
     setManualScanPending(false);
     // 卸载流程中的失败信息只属于流程本身；返回列表后必须清空，
@@ -807,7 +905,7 @@ export default function App() {
                 onSourceFilter={setSourceFilter}
                 onSelect={setSelectedId}
                 onUninstall={() => {
-                  if (!selectedProgram) return;
+                  if (!selectedProgram || batchActive) return;
                   // 失效安装不能进入标准卸载流程：弹窗警告后转按名称分析残留。
                   if (selectedProgram.source && !hasUsableUninstallCommand(selectedProgram.source)) {
                     setBrokenDialogProgram(selectedProgram);
@@ -818,12 +916,15 @@ export default function App() {
                 onScan={handleManualScan}
                 canDeepAnalyze={hasExplicitInstallLocation(selectedProgram)}
                 onDetails={() => setDetailsOpen(true)}
-                onForceUninstall={() => { resetForce(); setForceOpen(true); }}
+                onForceUninstall={() => { if (batchActive) return; resetForce(); setForceOpen(true); }}
                 batchSelectedIds={batchSelectedIds}
                 batchActive={batchActive}
+                batchPaused={batchPaused}
+                batchHasItems={batchHasItems}
                 onToggleBatch={toggleBatchSelection}
+                onToggleBatchVisible={toggleBatchSelectionForVisible}
                 onOpenBatch={openBatchUninstall}
-                onClearBatch={() => setBatchSelectedIds(new Set())}
+                onClearBatch={() => { if (!batchActive) setBatchSelectedIds(new Set()); }}
                 onRefresh={() => isTauriRuntime() && void reloadPrograms({ refresh: true })}
               />
               {stage === "apps" || !workflowProgram ? null : activeAnalysisStage ? (
@@ -938,8 +1039,9 @@ export default function App() {
         error={batchError}
         onStart={() => void startBatchUninstall()}
         onPause={pauseBatchQueue}
-        onResume={resumeBatchQueue}
+        onResume={() => void resumeBatchUninstall()}
         onCancel={cancelBatchQueue}
+        onReviewResidues={reviewBatchResidues}
         onClose={closeBatchUninstall}
       />}
       {forceOpen && <ForceUninstallModal
@@ -1131,7 +1233,7 @@ function readProgramGridState(): ProgramGridState {
     const persistedOrder = Array.isArray(value.order) && value.order.every(isProgramGridColumnKey)
       ? value.order
       : [];
-    const order = [...new Set(persistedOrder)];
+    const order = ["select" as ProgramGridColumnKey, ...new Set(persistedOrder.filter((key) => key !== "select"))];
     for (const key of programGridColumnKeys) {
       if (!order.includes(key)) order.push(key);
     }
@@ -1164,11 +1266,19 @@ function AppsStage(props: {
   onUninstall: () => void; onScan: () => void; onDetails: () => void; onRefresh: () => void;
   canDeepAnalyze: boolean;
   onForceUninstall: () => void;
-  batchSelectedIds: Set<string>; batchActive: boolean; onToggleBatch: (id: string) => void; onOpenBatch: () => void;
+  batchSelectedIds: Set<string>; batchActive: boolean; batchPaused: boolean; batchHasItems: boolean;
+  onToggleBatch: (id: string) => void; onToggleBatchVisible: (ids: string[]) => void; onOpenBatch: () => void;
   onClearBatch: () => void;
 }) {
   const [gridState, setGridState] = useState<ProgramGridState>(readProgramGridState);
-  const { batchActive, batchSelectedIds, onToggleBatch } = props;
+  const { batchActive, batchPaused, batchHasItems, batchSelectedIds, onToggleBatch, onToggleBatchVisible } = props;
+  const visibleIds = useMemo(() => props.programs.map((program) => program.id), [props.programs]);
+  const visibleSelectedCount = useMemo(
+    () => visibleIds.filter((id) => batchSelectedIds.has(id)).length,
+    [visibleIds, batchSelectedIds],
+  );
+  const allVisibleSelected = visibleIds.length > 0 && visibleSelectedCount === visibleIds.length;
+  const someVisibleSelected = visibleSelectedCount > 0 && !allVisibleSelected;
   const columnWidths = useMemo(() => columnWidthsFromState(gridState.widths), [gridState.widths]);
   const displayPrograms = useMemo(
     () => props.programs.map((program) => ({
@@ -1202,6 +1312,21 @@ function AppsStage(props: {
         maxWidth: 42,
         resizable: false,
         draggable: false,
+        cellClass: "program-grid-select-cell",
+        headerCellClass: "program-grid-select-header",
+        renderHeaderCell: () => (
+          <input
+            type="checkbox"
+            aria-label={t("apps.batch.select_all")}
+            checked={allVisibleSelected}
+            disabled={batchActive || visibleIds.length === 0}
+            ref={(element) => {
+              if (element) element.indeterminate = someVisibleSelected;
+            }}
+            onClick={(event) => event.stopPropagation()}
+            onChange={() => onToggleBatchVisible(visibleIds)}
+          />
+        ),
         renderCell: ({ row }) => (
           <input
             type="checkbox"
@@ -1260,7 +1385,7 @@ function AppsStage(props: {
       },
     };
     return gridState.order.map((key) => columnsByKey[key]);
-  }, [batchActive, batchSelectedIds, gridState.order, gridState.widths, onToggleBatch]);
+  }, [allVisibleSelected, batchActive, batchSelectedIds, gridState.order, gridState.widths, onToggleBatch, onToggleBatchVisible, someVisibleSelected, visibleIds]);
 
   const handleColumnWidthsChange = (nextColumnWidths: ColumnWidths) => {
     setGridState((current) => {
@@ -1276,6 +1401,8 @@ function AppsStage(props: {
 
   const handleColumnsReorder = (sourceColumnKey: string, targetColumnKey: string) => {
     if (!isProgramGridColumnKey(sourceColumnKey) || !isProgramGridColumnKey(targetColumnKey)) return;
+    // 选择列固定在第一列，不允许其他列拖到它前面。
+    if (sourceColumnKey === "select" || targetColumnKey === "select") return;
     setGridState((current) => {
       const order = [...current.order];
       const sourceIndex = order.indexOf(sourceColumnKey);
@@ -1305,7 +1432,7 @@ function AppsStage(props: {
 
   return (
     <div className="page apps-page">
-      <SectionHeader icon={Grid2X2} title={t("app.message_032")} subtitle={t("app.apps.subtitle")} action={<div className="header-actions">{props.batchActive && <button className="secondary-button compact-button" onClick={props.onOpenBatch}><ListChecks size={14} />{t("app.message_046")}</button>}<button className="secondary-button compact-button" onClick={props.onForceUninstall}><Wrench size={14} />{t("app.message_048")}</button><button className="icon-button" disabled={props.loading || props.metadataLoading} title={props.metadataLoading ? t("app.message_049") : t("app.message_050")} onClick={props.onRefresh}><RefreshCw className={props.loading || props.metadataLoading ? "spinning" : ""} size={17} /></button></div>} />
+      <SectionHeader icon={Grid2X2} title={t("app.message_032")} subtitle={t("app.apps.subtitle")} action={<div className="header-actions">{(batchActive || batchPaused || batchHasItems) && <button className="secondary-button compact-button" onClick={props.onOpenBatch}><ListChecks size={14} />{t("apps.batch.view_queue")}</button>}<button className="secondary-button compact-button" disabled={batchActive} title={batchActive ? t("apps.batch.busy_hint") : undefined} onClick={props.onForceUninstall}><Wrench size={14} />{t("app.message_048")}</button><button className="icon-button" disabled={props.loading || props.metadataLoading} title={props.metadataLoading ? t("app.message_049") : t("app.message_050")} onClick={props.onRefresh}><RefreshCw className={props.loading || props.metadataLoading ? "spinning" : ""} size={17} /></button></div>} />
       <div className="toolbar">
         <label className="search-box"><Search size={16} /><input data-testid="program-search" value={props.query} onChange={(event) => props.onQuery(event.target.value)} placeholder={t("app.message_051")} /></label>
         <div className="filter-pills">
@@ -1336,6 +1463,11 @@ function AppsStage(props: {
               onCellClick={(args, event) => {
                 if (args.column.key === "select") {
                   event.preventGridDefault();
+                  // 点击复选框本体交由 input onChange 处理，避免双重触发；点击单元格空白区也同步切换勾选。
+                  const target = event.target as HTMLElement | null;
+                  if (!target?.closest('input[type="checkbox"]')) {
+                    onToggleBatch(args.row.id);
+                  }
                   return;
                 }
                 event.preventGridDefault();
@@ -1345,7 +1477,11 @@ function AppsStage(props: {
                 if (args.mode !== "ACTIVE" || !args.row || !args.column) return;
                 if (event.key === "Enter" || event.key === " ") {
                   event.preventGridDefault();
-                  props.onSelect(args.row.id);
+                  if (args.column.key === "select") {
+                    onToggleBatch(args.row.id);
+                  } else {
+                    props.onSelect(args.row.id);
+                  }
                 }
               }}
               renderers={{ noRowsFallback: noRowsMessage }}
@@ -1365,15 +1501,19 @@ function AppsStage(props: {
             <button onClick={props.onDetails}><Info size={14} />{t("app.message_068")}</button>
             <button data-testid="program-deep-analysis" disabled={!props.canDeepAnalyze} onClick={props.onScan}><Search size={14} />{t("app.deep_analysis.action")}</button>
           </div>
-          <button data-testid="program-uninstall" className="primary-button uninstall-button" onClick={props.onUninstall}><Trash2 size={16} />{t("apps.uninstall.safe")}</button>
+          <button data-testid="program-uninstall" className="primary-button uninstall-button" disabled={batchActive} title={batchActive ? t("apps.batch.busy_hint") : undefined} onClick={props.onUninstall}><Trash2 size={16} />{t("apps.uninstall.safe")}</button>
           <p className="detail-footnote">{t("apps.inspector.note")}</p>
         </aside>}
       </div>
-      {props.batchSelectedIds.size > 0 && (
+      {(props.batchSelectedIds.size > 0 || batchActive || batchPaused) && (
         <div className="apps-batch-bar">
-          <strong>{t("apps.batch.selected", { value0: props.batchSelectedIds.size })}</strong>
-          <button type="button" className="batch-run" onClick={props.onOpenBatch}>{t("apps.batch.preview")}</button>
-          <button type="button" className="batch-dismiss" onClick={props.onClearBatch}>{t("apps.batch.clear")}</button>
+          <strong>{batchActive || batchPaused ? t("apps.batch.busy_hint") : t("apps.batch.selected", { value0: props.batchSelectedIds.size })}</strong>
+          <button type="button" className="batch-run" onClick={props.onOpenBatch}>
+            {batchActive || batchPaused ? t("apps.batch.view_queue") : t("apps.batch.preview")}
+          </button>
+          <button type="button" className="batch-dismiss" disabled={batchActive} onClick={props.onClearBatch}>
+            {t("apps.batch.clear")}
+          </button>
         </div>
       )}
     </div>
@@ -1675,6 +1815,7 @@ function BatchUninstallModal({
   onPause,
   onResume,
   onCancel,
+  onReviewResidues,
   onClose,
 }: {
   selectedPrograms: InstalledProgram[];
@@ -1686,9 +1827,14 @@ function BatchUninstallModal({
   onPause: () => void;
   onResume: () => void;
   onCancel: () => void;
+  onReviewResidues: (item: BatchUninstallItem) => void;
   onClose: () => void;
 }) {
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const started = items.length > 0;
+  const runnableCount = selectedPrograms.filter((program) => hasUsableUninstallCommand(program)).length;
+  const brokenCount = selectedPrograms.length - runnableCount;
+  const running = items.filter((item) => item.status === "planning" || item.status === "running").length;
   const queued = items.filter((item) => item.status === "queued").length;
   const completed = items.filter((item) => item.status === "completed").length;
   const failed = items.filter((item) => item.status === "failed").length;
@@ -1701,6 +1847,14 @@ function BatchUninstallModal({
     failed: t("app.message_108"),
     cancelled: t("app.message_159"),
   } as const;
+  const toggleExpanded = (programId: string) => {
+    setExpandedIds((current) => {
+      const next = new Set(current);
+      if (next.has(programId)) next.delete(programId);
+      else next.add(programId);
+      return next;
+    });
+  };
 
   return <div className="modal-backdrop" onMouseDown={onClose}>
     <section className="batch-uninstall-modal" onMouseDown={(event) => event.stopPropagation()}>
@@ -1710,17 +1864,80 @@ function BatchUninstallModal({
       </header>
       {!started ? <div className="batch-preview">
         <div className="batch-warning"><TriangleAlert size={17} /><span>{t("app.message_164")}</span></div>
+        {brokenCount > 0 && <div className="batch-error"><TriangleAlert size={15} /><span>{runnableCount === 0 ? t("apps.batch.none_runnable") : t("apps.batch.broken_notice", { value0: brokenCount })}</span></div>}
         {!isTauriRuntime() && <div className="force-error"><TriangleAlert size={15} /><span>{t("app.message_165")}</span></div>}
-        <div className="batch-preview-list"><h3>{t("app.message_166")} <small>{selectedPrograms.length}  {t("app.message_167")}</small></h3>{selectedPrograms.map((program) => <div key={program.id}><span className="batch-preview-icon"><Package size={14} /></span><span><strong>{program.name}</strong><small>{program.publisher ?? t("app.message_016")} · {program.install_location ?? t("app.message_169")}</small></span></div>)}</div>
+        <div className="batch-preview-list">
+          <h3>{t("app.message_166")} <small>{selectedPrograms.length}  {t("app.message_167")}</small></h3>
+          {selectedPrograms.map((program) => {
+            const broken = !hasUsableUninstallCommand(program);
+            return (
+              <div key={program.id} className={broken ? "batch-preview-item-broken" : undefined}>
+                <span className="batch-preview-icon"><Package size={14} /></span>
+                <span><strong>{program.name}</strong><small>{program.publisher ?? t("app.message_016")} · {program.install_location ?? t("app.message_169")}</small></span>
+                {broken && <span className="batch-broken-badge"><TriangleAlert size={12} />{t("apps.batch.broken_badge")}</span>}
+              </div>
+            );
+          })}
+        </div>
       </div> : <div className="batch-body">
-        <div className="batch-summary"><div><strong>{items.length}</strong><small>{t("app.message_170")}</small></div><div><strong className="green">{completed}</strong><small>{t("app.message_106")}</small></div><div><strong className="orange">{failed}</strong><small>{t("app.message_108")}</small></div><div><strong>{queued + cancelled}</strong><small>{t("app.message_173")}</small></div></div>
+        <div className="batch-summary">
+          <div><strong>{items.length}</strong><small>{t("app.message_170")}</small></div>
+          <div><strong className="amber">{running}</strong><small>{t("apps.batch.summary_running")}</small></div>
+          <div><strong className="green">{completed}</strong><small>{t("app.message_133")}</small></div>
+          <div><strong className="orange">{failed}</strong><small>{t("app.message_108")}</small></div>
+          <div><strong className="muted">{queued + cancelled}</strong><small>{t("app.message_173")}</small></div>
+        </div>
         {error && <div className="batch-error"><TriangleAlert size={15} /><span>{error}</span></div>}
-        <div className="batch-list">{items.map((item) => <div className="batch-row" key={item.program.id}><span className={`batch-status ${item.status}`}>{statusLabel[item.status]}</span><span><strong>{item.program.name}</strong><small>{item.message ?? t("app.message_174")}</small>{item.error && <em>{item.error}</em>}</span><b>{item.traces_found > 0 ? t("app.message_175", { value0: item.traces_found }) : item.status === "completed" ? t("app.message_176") : ""}</b></div>)}</div>
+        <div className="batch-list">{items.map((item) => {
+          const expanded = expandedIds.has(item.program.id);
+          const showMessage = Boolean(item.message && item.message !== item.error);
+          const hasReviewableTraces = item.traces.length > 0;
+          return (
+            <div className="batch-row-wrap" key={item.program.id}>
+              <div className="batch-row">
+                <span className={`batch-status ${item.status}`}>{statusLabel[item.status]}</span>
+                <span>
+                  <strong>{item.program.name}</strong>
+                  {showMessage && <small>{item.message}</small>}
+                  {!item.error && !showMessage && <small>{t("app.message_174")}</small>}
+                  {item.error && <em>{item.error}</em>}
+                </span>
+                {hasReviewableTraces ? (
+                  <div className="batch-row-actions">
+                    <button type="button" className="batch-residue-link" onClick={() => toggleExpanded(item.program.id)}>
+                      {expanded ? t("apps.batch.hide_residues") : t("apps.batch.toggle_residues", { value0: item.traces.length })}
+                    </button>
+                    {!active && (
+                      <button type="button" className="batch-residue-link primary" onClick={() => onReviewResidues(item)}>
+                        {t("apps.batch.review_residues")}
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <b>{item.traces_found > 0 ? t("app.message_175", { value0: item.traces_found }) : item.status === "completed" ? t("app.message_176") : ""}</b>
+                )}
+              </div>
+              {expanded && hasReviewableTraces && (
+                <div className="batch-row-traces">
+                  {item.traces.map((trace) => (
+                    <div className="batch-row-trace-item" key={trace.id}>
+                      <span>
+                        <strong>{trace.description || formatTraceType(trace.trace_type)}</strong>
+                        <small>{trace.path}</small>
+                      </span>
+                      <b>{formatBytes(trace.size)}</b>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}</div>
       </div>}
       <footer>
         <span>{started ? (active ? (paused ? t("app.message_177") : t("app.message_178")) : t("app.message_179")) : t("app.message_180")}</span>
         <button className="secondary-button" onClick={onClose}>{active ? t("app.message_181") : t("app.message_031")}</button>
-        {!started ? <button className="primary-button" disabled={!isTauriRuntime() || selectedPrograms.length === 0} onClick={onStart}><Play size={14} fill="currentColor" />{t("app.message_183")}</button> : active && !paused ? <><button className="secondary-button" onClick={onPause}><Pause size={14} />{t("app.message_184")}</button><button className="danger-button" onClick={onCancel}>{t("app.message_185")}</button></> : active && paused ? <><button className="secondary-button" onClick={onCancel}>{t("app.message_186")}</button><button className="primary-button" onClick={onResume}><Play size={14} fill="currentColor" />{t("app.message_187")}</button></> : paused && queued > 0 ? <button className="primary-button" onClick={onResume}><Play size={14} fill="currentColor" />{t("app.message_188")}</button> : null}
+        {!started ? <button className="primary-button" disabled={!isTauriRuntime() || runnableCount === 0} onClick={onStart}><Play size={14} fill="currentColor" />{t("app.message_183")}</button> : active && !paused ? <><button className="secondary-button" onClick={onPause}><Pause size={14} />{t("app.message_184")}</button><button className="danger-button" onClick={onCancel}>{t("app.message_185")}</button></> : active && paused ? <><button className="secondary-button" onClick={onCancel}>{t("app.message_186")}</button><button className="primary-button" onClick={onResume}><Play size={14} fill="currentColor" />{t("app.message_187")}</button></> : paused && queued > 0 ? <button className="primary-button" onClick={onResume}><Play size={14} fill="currentColor" />{t("app.message_188")}</button> : null}
       </footer>
     </section>
   </div>;

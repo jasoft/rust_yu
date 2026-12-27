@@ -38,11 +38,40 @@
 .detail-footnote { margin: 7px 0 0; color: var(--faint); font-size: 11px; text-align: center; }
 /* 检查器在窄窗口下也要保持单行按钮：index.css 的两列网格会把中文标签折成两行。 */
 .detail-actions button { min-width: 0; gap: 4px; padding: 0 4px; font-size: 11.5px; white-space: nowrap; }
-.apps-batch-bar { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; padding: 8px 14px; border-radius: 12px; background: #17212b; color: #fff; box-shadow: 0 16px 38px rgba(23, 33, 43, .28); font-size: 13px; z-index: 12; }
-.apps-batch-bar strong { font-weight: 600; white-space: nowrap; }
-.apps-batch-bar button { height: 28px; padding: 0 12px; border: 0; border-radius: 7px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+/* 批量操作条改为文档流底部停靠条，不再绝对定位遮挡表格底行、横向滚动条与右侧详情栏。 */
+.apps-batch-bar { flex: 0 0 auto; margin-top: 10px; display: flex; align-items: center; gap: 10px; padding: 9px 14px; border-radius: 10px; background: #17212b; color: #fff; box-shadow: 0 8px 22px rgba(23, 33, 43, .16); font-size: 13px; }
+.apps-batch-bar strong { font-weight: 600; white-space: nowrap; margin-right: auto; }
+.apps-batch-bar button { height: 29px; padding: 0 12px; border: 0; border-radius: 7px; font-size: 12px; cursor: pointer; white-space: nowrap; flex: 0 0 auto; }
+.apps-batch-bar button:disabled { opacity: .45; cursor: not-allowed; }
 .apps-batch-bar .batch-run { background: var(--blue); color: #fff; }
 .apps-batch-bar .batch-dismiss { background: transparent; color: #a9b6c2; }
+.apps-batch-bar .batch-dismiss:hover:not(:disabled) { color: #fff; background: rgba(255, 255, 255, .08); }
+
+/* 批量卸载队列：修正统计数字语义色、状态标签自适应宽度、英文按钮不折行、以及残留展开/失效标识。 */
+.batch-summary { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.batch-summary strong.green { color: #218442; }
+.batch-summary strong.orange { color: #c42b1c; }
+.batch-summary strong.amber { color: #b45309; }
+.batch-summary strong.muted { color: #52606d; }
+.batch-status { width: auto; min-width: 68px; padding: 4px 8px; white-space: nowrap; }
+.batch-row-wrap { border-bottom: 1px solid #eef2f5; }
+.batch-row-wrap:last-child { border-bottom: 0; }
+.batch-row-wrap > .batch-row { border-bottom: 0; }
+.batch-row-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; }
+.batch-row-actions .batch-residue-link { height: 26px; padding: 0 8px; border: 1px solid #bfd7ec; border-radius: 6px; color: #0869c9; background: #f0f7ff; font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+.batch-row-actions .batch-residue-link:hover { background: #e1effe; }
+.batch-row-actions .batch-residue-link.primary { border-color: #80bdf6; background: #e6f2fe; font-weight: 600; }
+.batch-row-traces { margin: 0 10px 10px 86px; padding: 8px 10px; border: 1px solid #e2e8f0; border-radius: 7px; background: #f8fafc; display: grid; gap: 6px; }
+.batch-row-trace-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; }
+.batch-row-trace-item > span { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.batch-row-trace-item strong { color: #334155; font-size: 12px; font-weight: 500; }
+.batch-row-trace-item small { color: #64748b; font: 11px/1.35 Consolas, "Cascadia Mono", monospace; overflow-wrap: anywhere; }
+.batch-row-trace-item > b { flex: 0 0 auto; color: #64748b; font-size: 11px; font-weight: 500; white-space: nowrap; }
+.batch-preview-item-broken { background: #fffbf0; }
+.batch-broken-badge { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border: 1px solid #f1d69a; border-radius: 5px; color: #9a6700; background: #fff4d4; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.batch-uninstall-modal > footer button { white-space: nowrap; flex: 0 0 auto; }
+.program-grid [role="gridcell"].program-grid-select-cell { cursor: pointer; display: flex; align-items: center; justify-content: center; padding-inline: 0; }
+.program-grid [role="columnheader"].program-grid-select-header { display: flex; align-items: center; justify-content: center; padding-inline: 0; }
 
 /* ---- 卸载向导阶段 1：双栏确认面板 + 色点风险双编码 ---- */
 .confirm-card { width: min(100%, 900px); min-height: 0; margin-top: 6px; padding: 18px; }
