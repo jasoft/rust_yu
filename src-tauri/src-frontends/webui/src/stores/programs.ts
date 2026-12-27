@@ -261,14 +261,31 @@ export const useProgramsStore = create<ProgramsState>((set, get) => ({
     const selected = traceIds ?? selectedTraces;
     const toClean = traces.filter((t) => selected.has(t.id));
     set({ cleanResults: [], error: null });
+    reportFrontendLog("info", "traces.clean", "clean_traces invoked", {
+      selectedCount: toClean.length,
+      confirm,
+    });
     try {
       const results = await invoke<CleanResult[]>("clean_traces", {
         options: { traces: toClean, confirm, preview: false, reviewed: true },
       });
+      const succeeded = results.filter((item) => item.success).length;
+      const failed = results.length - succeeded;
+      reportFrontendLog(
+        failed > 0 ? "warn" : "info",
+        "traces.clean",
+        failed > 0 ? "clean_traces finished with failures" : "clean_traces succeeded",
+        { total: results.length, succeeded, failed },
+      );
       set({ cleanResults: results });
+      // 深度分析或残留管理删除了失效安装的卸载注册表键后，必须立即刷新
+      // 程序列表缓存，否则返回列表时已删除的条目仍会停留并允许重复操作。
+      if (succeeded > 0) void get().loadPrograms({ refresh: true });
       return results;
     } catch (e) {
-      set({ error: extractErrorMessage(e) });
+      const message = extractErrorMessage(e);
+      reportFrontendLog("error", "traces.clean", message, { selectedCount: toClean.length });
+      set({ error: message });
       return [];
     }
   },

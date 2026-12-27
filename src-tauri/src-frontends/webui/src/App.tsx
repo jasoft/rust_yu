@@ -643,6 +643,9 @@ export default function App() {
       const results = await cleanTraces(true, selectedTraceIds);
       setCleanupPending(false);
       if (results.length === 0) return;
+      // 必须同步写入本地 cleanResults，否则完成页始终按空数组渲染成“未清理任何项目”，
+      // 掩盖真实的清理失败原因（例如备份失败或权限错误）。
+      setCleanResults(results);
       setStage("analysis-complete");
       return;
     }
@@ -855,7 +858,7 @@ export default function App() {
                       })}
                       onSelectRecommended={() => setSelectedTraceIds(selectRecommendedIds(traces))}
                       onClearSelection={() => setSelectedTraceIds(new Set())}
-                      onRescan={handleManualScan}
+                      onRescan={() => (workflowProgram.source && !hasUsableUninstallCommand(workflowProgram.source) ? startBrokenAnalysis(workflowProgram) : handleManualScan())}
                       onExit={exitAnalysisFlow}
                       onSkip={() => skipAnalysisCleanup()}
                       onClean={() => setCleanConfirm(true)}
@@ -903,7 +906,7 @@ export default function App() {
                       allowCancel={!uninstallJob}
                       onCancel={exitUninstallFlow}
                       onSkip={() => void skipCleanup()}
-                      onRescan={handleManualScan}
+                      onRescan={() => (workflowProgram.source && !hasUsableUninstallCommand(workflowProgram.source) ? startBrokenAnalysis(workflowProgram) : handleManualScan())}
                       onClean={() => setCleanConfirm(true)}
                       confirmOpen={cleanConfirm}
                       onConfirmClose={() => setCleanConfirm(false)}

@@ -352,7 +352,33 @@ fn has_portable_marker(executable: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn configure_portable_storage(executable: &Path) -> Result<(), ElevationError> {
+fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        metadata.file_type().is_symlink()
+            || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
+fn resolve_portable_storage_path(storage_directory: &Path) -> Result<PathBuf, ElevationError> {
+    let canonical = std::fs::canonicalize(storage_directory).map_err(|error| {
+        ElevationError::new(
+            ElevationErrorCode::UnsafeInstallLocation,
+            format!("无法解析便携版 data 真实路径: {error}"),
+        )
+    })?;
+    Ok(rust_yu_lib::modules::scanner::scope::strip_extended_prefix(
+        &canonical,
+    ))
+}
+
+fn resolve_portable_storage_dir(executable: &Path) -> Result<PathBuf, ElevationError> {
     let executable_directory = executable.parent().ok_or_else(|| {
         ElevationError::new(
             ElevationErrorCode::UnsafeInstallLocation,
@@ -361,10 +387,10 @@ fn configure_portable_storage(executable: &Path) -> Result<(), ElevationError> {
     })?;
     let storage_directory = executable_directory.join(PORTABLE_STORAGE_DIR_NAME);
     match std::fs::symlink_metadata(&storage_directory) {
-        Ok(metadata) if metadata.file_type().is_symlink() => {
+        Ok(metadata) if is_reparse_point(&metadata) => {
             return Err(ElevationError::new(
                 ElevationErrorCode::UnsafeInstallLocation,
-                "便携版 data 目录不能是符号链接",
+                "便携版 data 目录不能是符号链接或目录联接",
             ));
         }
         Ok(metadata) if !metadata.is_dir() => {
@@ -389,7 +415,15 @@ fn configure_portable_storage(executable: &Path) -> Result<(), ElevationError> {
             ));
         }
     }
-    std::env::set_var(STORAGE_DIR_ENV, &storage_directory);
+    // Scoop 通过 current 目录联接指向真实版本目录（如 0.1.3），data 本身是普通目录。
+    // 这里在确认 data 本体不是重解析点后将其解析为真实路径并剥离 \\?\ 前缀，避免备份
+    // 模块的 validate_directory_chain 因祖先目录含重解析点而拒绝所有清理前备份。
+    resolve_portable_storage_path(&storage_directory)
+}
+
+fn configure_portable_storage(executable: &Path) -> Result<(), ElevationError> {
+    let resolved_storage = resolve_portable_storage_dir(executable)?;
+    std::env::set_var(STORAGE_DIR_ENV, &resolved_storage);
     std::env::set_var(PORTABLE_MODE_ENV, "1");
     Ok(())
 }
@@ -431,9 +465,11 @@ fn show_startup_error(error: ElevationError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        decide_bootstrap, parse_internal_args, BootstrapAction, InternalArgs, TaskPresence,
+        decide_bootstrap, is_reparse_point, parse_internal_args, resolve_portable_storage_dir,
+        BootstrapAction, InternalArgs, TaskPresence,
     };
     use crate::elevation::{ElevationErrorCode, TokenState};
+    use std::path::Path;
 
     fn admin(elevated: bool) -> TokenState {
         TokenState {
@@ -601,5 +637,85 @@ mod tests {
             "C:\\Demo".to_string(),
         ];
         assert!(parse_internal_args(&args).is_err());
+    }
+
+    #[cfg(windows)]
+    fn create_junction(link: &Path, target: &Path) {
+        let output = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(format!(
+                "New-Item -ItemType Junction -Path '{}' -Target '{}' | Out-Null",
+                link.display(),
+                target.display()
+            ))
+            .output()
+            .expect("应能调用 PowerShell 创建测试目录联接");
+        assert!(
+            output.status.success(),
+            "创建目录联接失败: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn portable_storage_resolves_junction_parent_to_real_directory() {
+        let base = std::env::temp_dir().join(format!(
+            "rust-yu-portable-junction-{}",
+            rust_yu_lib::utils::generate_id()
+        ));
+        let version_dir = base.join("0.1.3");
+        let real_data = version_dir.join("data");
+        std::fs::create_dir_all(&real_data).expect("应能创建真实版本数据目录");
+        let current_link = base.join("current");
+        create_junction(&current_link, &version_dir);
+
+        let resolved = resolve_portable_storage_dir(&current_link.join("rust-yu-tauri.exe"))
+            .expect("Scoop current 目录联接下的普通 data 目录应解析成功");
+        let expected = rust_yu_lib::modules::scanner::scope::strip_extended_prefix(
+            &std::fs::canonicalize(&real_data).expect("应能规范化真实数据目录"),
+        );
+        assert_eq!(resolved, expected);
+        assert!(
+            !resolved.to_string_lossy().starts_with(r"\\?\"),
+            "返回路径不应包含 \\\\?\\ 前缀: {}",
+            resolved.display()
+        );
+        for ancestor in resolved.ancestors() {
+            if ancestor.as_os_str().is_empty() {
+                continue;
+            }
+            let metadata = std::fs::symlink_metadata(ancestor).expect("祖先目录应可读取");
+            assert!(
+                !is_reparse_point(&metadata),
+                "解析后的持久化目录链不应再包含重解析点: {}",
+                ancestor.display()
+            );
+        }
+
+        let _ = std::fs::remove_dir(&current_link);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn portable_storage_rejects_junction_data_directory() {
+        let base = std::env::temp_dir().join(format!(
+            "rust-yu-portable-data-link-{}",
+            rust_yu_lib::utils::generate_id()
+        ));
+        let app_dir = base.join("app");
+        let target_dir = base.join("target");
+        std::fs::create_dir_all(&app_dir).expect("应能创建程序目录");
+        std::fs::create_dir_all(&target_dir).expect("应能创建目标目录");
+        let data_link = app_dir.join("data");
+        create_junction(&data_link, &target_dir);
+
+        let error = resolve_portable_storage_dir(&app_dir.join("rust-yu-tauri.exe"))
+            .expect_err("data 目录本身为目录联接时必须拒绝");
+        assert_eq!(error.code, ElevationErrorCode::UnsafeInstallLocation);
+
+        let _ = std::fs::remove_dir(&data_link);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

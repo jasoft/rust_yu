@@ -389,6 +389,11 @@ pub fn prepare_for_traces(
         return Ok(None);
     }
 
+    // 先校验持久化根目录链，再创建会话目录；否则当存储目录位于未解析的
+    // 目录联接之下时，锁校验失败会在 backups\ 下留下空的孤儿会话目录。
+    let root = backup_root()?;
+    atomic_file::validate_directory_chain(&root)?;
+
     let id = Uuid::new_v4().to_string();
     let session_dir = create_session_directory(&id)?;
     let _session_lock = SessionLock::acquire(&session_dir)?;
@@ -3093,5 +3098,67 @@ mod tests {
 
             let _ = root.delete_subkey_all(&base_path);
         });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn prepare_for_traces_does_not_leak_session_dir_when_root_has_junction() {
+        let _guard = super::storage::TEST_STORAGE_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let base =
+            std::env::temp_dir().join(format!("rust-yu-backup-junction-{}", uuid::Uuid::new_v4()));
+        let real_version = base.join("0.1.3");
+        let real_data = real_version.join("data");
+        fs::create_dir_all(&real_data).expect("应能创建真实存储目录");
+        let target_file = base.join("leftover.txt");
+        fs::write(&target_file, b"payload").expect("应能写入测试残留文件");
+
+        let link = base.join("current");
+        let output = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(format!(
+                "New-Item -ItemType Junction -Path '{}' -Target '{}' | Out-Null",
+                link.display(),
+                real_version.display()
+            ))
+            .output()
+            .expect("应能调用 PowerShell 创建目录联接");
+        assert!(
+            output.status.success(),
+            "创建目录联接失败: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let previous = std::env::var_os("RUST_YU_STORAGE_DIR");
+        std::env::set_var("RUST_YU_STORAGE_DIR", link.join("data"));
+        let trace = Trace::new(
+            "Demo".to_string(),
+            TraceType::File,
+            target_file.to_string_lossy().into_owned(),
+        );
+        let result = prepare_for_traces(&[trace], "test junction root");
+        match previous {
+            Some(value) => std::env::set_var("RUST_YU_STORAGE_DIR", value),
+            None => std::env::remove_var("RUST_YU_STORAGE_DIR"),
+        }
+
+        let error = result.expect_err("未解析的目录联接存储根应被拒绝");
+        assert!(
+            error.to_string().contains("持久化目录不是普通目录"),
+            "错误应明确指出目录链问题: {error}"
+        );
+        let backups_dir = real_data.join("backups");
+        let entry_count = if backups_dir.exists() {
+            fs::read_dir(&backups_dir)
+                .expect("应能读取 backups 目录")
+                .count()
+        } else {
+            0
+        };
+        assert_eq!(entry_count, 0, "失败时不应遗留空的孤儿备份会话目录");
+
+        let _ = fs::remove_dir(&link);
+        let _ = fs::remove_dir_all(&base);
     }
 }

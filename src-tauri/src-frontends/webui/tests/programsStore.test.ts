@@ -46,7 +46,11 @@ describe("programs store reviewed cleanup", () => {
   });
 
   it("explicitly requests user-reviewed authorization for analysis cleanup", async () => {
-    mockedInvoke.mockResolvedValue([result]);
+    mockedInvoke.mockImplementation((command: string) => {
+      if (command === "clean_traces") return Promise.resolve([result]);
+      if (command === "list_programs") return Promise.resolve({ programs: [], total: 0 });
+      return Promise.resolve(null);
+    });
 
     const results = await useProgramsStore.getState().cleanTraces(true);
 
@@ -77,7 +81,11 @@ describe("programs store reviewed cleanup", () => {
       traces: [trace, protectedTrace],
       selectedTraces: new Set(),
     });
-    mockedInvoke.mockResolvedValue([result]);
+    mockedInvoke.mockImplementation((command: string) => {
+      if (command === "clean_traces") return Promise.resolve([result]);
+      if (command === "list_programs") return Promise.resolve({ programs: [], total: 0 });
+      return Promise.resolve(null);
+    });
 
     await useProgramsStore.getState().cleanTraces(true, new Set([trace.id]));
 
@@ -89,5 +97,29 @@ describe("programs store reviewed cleanup", () => {
         reviewed: true,
       },
     });
+    expect(mockedInvoke).toHaveBeenCalledWith("list_programs", {
+      options: {
+        source: "all",
+        search: undefined,
+        refresh: true,
+      },
+    });
+  });
+
+  it("keeps failure results without refreshing programs when nothing is removed", async () => {
+    const failedResult: CleanResult = {
+      trace_id: trace.id,
+      path: trace.path,
+      success: false,
+      error: "backup failed",
+      bytes_freed: 0,
+    };
+    mockedInvoke.mockResolvedValue([failedResult]);
+
+    const results = await useProgramsStore.getState().cleanTraces(true, new Set([trace.id]));
+
+    expect(results).toEqual([failedResult]);
+    expect(useProgramsStore.getState().cleanResults).toEqual([failedResult]);
+    expect(mockedInvoke).not.toHaveBeenCalledWith("list_programs", expect.anything());
   });
 });
