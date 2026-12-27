@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-resolve-shortcut-uninstall-target"
+description = "Enables the resolve_shortcut_uninstall_target command without any pre-configured scope."
+commands.allow = ["resolve_shortcut_uninstall_target"]
+
+[[permission]]
+identifier = "deny-resolve-shortcut-uninstall-target"
+description = "Denies the resolve_shortcut_uninstall_target command without any pre-configured scope."
+commands.deny = ["resolve_shortcut_uninstall_target"]

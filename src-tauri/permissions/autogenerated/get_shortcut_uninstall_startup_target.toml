@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-shortcut-uninstall-startup-target"
+description = "Enables the get_shortcut_uninstall_startup_target command without any pre-configured scope."
+commands.allow = ["get_shortcut_uninstall_startup_target"]
+
+[[permission]]
+identifier = "deny-get-shortcut-uninstall-startup-target"
+description = "Denies the get_shortcut_uninstall_startup_target command without any pre-configured scope."
+commands.deny = ["get_shortcut_uninstall_startup_target"]

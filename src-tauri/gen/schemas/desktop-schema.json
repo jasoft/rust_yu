@@ -387,6 +387,18 @@
           "markdownDescription": "Enables the get_reports command without any pre-configured scope."
         },
         {
+          "description": "Enables the get_shortcut_uninstall_context_menu command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-shortcut-uninstall-context-menu",
+          "markdownDescription": "Enables the get_shortcut_uninstall_context_menu command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_shortcut_uninstall_startup_target command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-shortcut-uninstall-startup-target",
+          "markdownDescription": "Enables the get_shortcut_uninstall_startup_target command without any pre-configured scope."
+        },
+        {
           "description": "Enables the get_startup_item command without any pre-configured scope.",
           "type": "string",
           "const": "allow-get-startup-item",
@@ -519,6 +531,12 @@
           "markdownDescription": "Enables the record_install_monitor_process command without any pre-configured scope."
         },
         {
+          "description": "Enables the resolve_shortcut_uninstall_target command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-resolve-shortcut-uninstall-target",
+          "markdownDescription": "Enables the resolve_shortcut_uninstall_target command without any pre-configured scope."
+        },
+        {
           "description": "Enables the restore_backup_session command without any pre-configured scope.",
           "type": "string",
           "const": "allow-restore-backup-session",
@@ -565,6 +583,12 @@
           "type": "string",
           "const": "allow-set-force-uninstall-context-menu",
           "markdownDescription": "Enables the set_force_uninstall_context_menu command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_shortcut_uninstall_context_menu command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-shortcut-uninstall-context-menu",
+          "markdownDescription": "Enables the set_shortcut_uninstall_context_menu command without any pre-configured scope."
         },
         {
           "description": "Enables the start_install_monitor command without any pre-configured scope.",
@@ -795,6 +819,18 @@
           "markdownDescription": "Denies the get_reports command without any pre-configured scope."
         },
         {
+          "description": "Denies the get_shortcut_uninstall_context_menu command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-shortcut-uninstall-context-menu",
+          "markdownDescription": "Denies the get_shortcut_uninstall_context_menu command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_shortcut_uninstall_startup_target command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-shortcut-uninstall-startup-target",
+          "markdownDescription": "Denies the get_shortcut_uninstall_startup_target command without any pre-configured scope."
+        },
+        {
           "description": "Denies the get_startup_item command without any pre-configured scope.",
           "type": "string",
           "const": "deny-get-startup-item",
@@ -927,6 +963,12 @@
           "markdownDescription": "Denies the record_install_monitor_process command without any pre-configured scope."
         },
         {
+          "description": "Denies the resolve_shortcut_uninstall_target command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-resolve-shortcut-uninstall-target",
+          "markdownDescription": "Denies the resolve_shortcut_uninstall_target command without any pre-configured scope."
+        },
+        {
           "description": "Denies the restore_backup_session command without any pre-configured scope.",
           "type": "string",
           "const": "deny-restore-backup-session",
@@ -973,6 +1015,12 @@
           "type": "string",
           "const": "deny-set-force-uninstall-context-menu",
           "markdownDescription": "Denies the set_force_uninstall_context_menu command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_shortcut_uninstall_context_menu command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-shortcut-uninstall-context-menu",
+          "markdownDescription": "Denies the set_shortcut_uninstall_context_menu command without any pre-configured scope."
         },
         {
           "description": "Denies the start_install_monitor command without any pre-configured scope.",
