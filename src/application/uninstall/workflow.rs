@@ -62,6 +62,27 @@ pub async fn execute_uninstall<P: UninstallPort>(
     execute_uninstall_with_progress(port, job, timeout_secs, |_| {}).await
 }
 
+/// 判断残留项是否应在复核页默认勾选。
+/// 仅默认选择明确关联的高置信度项；服务/计划任务尚不支持配置级备份恢复
+/// （cleaner 会安全拒删），因此即使高置信度也不默认勾选。
+fn is_default_selected_trace(trace: &Trace) -> bool {
+    !trace.is_critical
+        && trace.confidence == crate::modules::scanner::models::Confidence::High
+        && !matches!(
+            trace.trace_type,
+            crate::modules::scanner::models::TraceType::Service
+                | crate::modules::scanner::models::TraceType::ScheduledTask
+        )
+}
+
+fn select_default_trace_ids(traces: &[Trace]) -> Vec<String> {
+    traces
+        .iter()
+        .filter(|trace| is_default_selected_trace(trace))
+        .map(|trace| trace.id.clone())
+        .collect()
+}
+
 pub async fn execute_uninstall_with_progress<P, F>(
     port: &P,
     job: &mut UninstallJob,
@@ -169,16 +190,7 @@ where
         }
         Err(error) => return fail_job_with_progress(job, error, &mut on_event),
     };
-    let default_selected_ids = traces
-        .iter()
-        // 默认只选择扫描器能证明为明确关联的高置信度项目；中低置信度
-        // 仍可在用户查看警告后手动选择，绝不因为“非关键系统项”就自动删除。
-        .filter(|trace| {
-            !trace.is_critical
-                && trace.confidence == crate::modules::scanner::models::Confidence::High
-        })
-        .map(|trace| trace.id.clone())
-        .collect();
+    let default_selected_ids = select_default_trace_ids(&traces);
     job.snapshot.traces = traces.clone();
     job.residue_review = ResidueReview {
         traces,
@@ -424,16 +436,7 @@ where
         .traces
         .retain(|trace| !succeeded_ids.contains(&trace.id));
     job.residue_review.traces = job.snapshot.traces.clone();
-    job.residue_review.default_selected_ids = job
-        .snapshot
-        .traces
-        .iter()
-        .filter(|trace| {
-            !trace.is_critical
-                && trace.confidence == crate::modules::scanner::models::Confidence::High
-        })
-        .map(|trace| trace.id.clone())
-        .collect();
+    job.residue_review.default_selected_ids = select_default_trace_ids(&job.snapshot.traces);
     job.snapshot.selected_trace_ids.clear();
     let outcome = UninstallOutcome {
         success: false,

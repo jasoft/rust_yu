@@ -266,6 +266,9 @@ fn run_uninstall_command_windows(
         completion_port: HANDLE,
         timeout_secs: u64,
         cancel_requested: &std::sync::atomic::AtomicBool,
+        job_handle: Option<HANDLE>,
+        root_pid: u32,
+        auto_clicker: &mut crate::modules::common::interactive_click::InteractiveAutoClicker,
     ) -> Result<bool, UninstallerError> {
         let started_at = Instant::now();
         loop {
@@ -278,6 +281,10 @@ fn run_uninstall_command_windows(
                     timeout_secs
                 )));
             }
+
+            // 轮询期间检测属于当前卸载进程链的交互式确认窗口，
+            // 先倒计时提示用户（用户可随时手动接管），倒计时归零后自动代点安全按钮。
+            auto_clicker.tick(job_handle, root_pid);
 
             let mut bytes_transferred = 0u32;
             let mut completion_key = 0usize;
@@ -313,6 +320,7 @@ fn run_uninstall_command_windows(
     struct ProcessLaunch {
         process: HandleGuard,
         thread: HandleGuard,
+        pid: u32,
     }
 
     fn to_wide(value: &str) -> Vec<u16> {
@@ -447,6 +455,7 @@ fn run_uninstall_command_windows(
         Ok(ProcessLaunch {
             process: HandleGuard::new(process_info.hProcess),
             thread: HandleGuard::new(process_info.hThread),
+            pid: process_info.dwProcessId,
         })
     }
 
@@ -475,6 +484,8 @@ fn run_uninstall_command_windows(
     let launch = create_process_with_fallback(command)?;
     let process_handle = launch.process;
     let thread_handle = launch.thread;
+    let root_pid = launch.pid;
+    let mut auto_clicker = crate::modules::common::interactive_click::InteractiveAutoClicker::default();
 
     let mut used_job_object = false;
     let mut job_handle = None;
@@ -538,7 +549,15 @@ fn run_uninstall_command_windows(
         }
 
         if let Some(port) = &completion_port {
-            if wait_for_job_completion_port(port.raw(), timeout_secs, cancel_requested)? {
+            let job_raw = job_handle.as_ref().map(HandleGuard::raw);
+            if wait_for_job_completion_port(
+                port.raw(),
+                timeout_secs,
+                cancel_requested,
+                job_raw,
+                root_pid,
+                &mut auto_clicker,
+            )? {
                 return Ok(UninstallRunResult {
                     completion_status: UninstallCompletionStatus::InterruptedByUser,
                     exit_code: None,
@@ -551,6 +570,7 @@ fn run_uninstall_command_windows(
         }
 
         if let Some(job) = &job_handle {
+            auto_clicker.tick(Some(job.raw()), root_pid);
             let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
             unsafe {
                 QueryInformationJobObject(
@@ -571,6 +591,7 @@ fn run_uninstall_command_windows(
             continue;
         }
 
+        auto_clicker.tick(None, root_pid);
         let wait_result = unsafe { WaitForSingleObject(process_handle.raw(), 250) };
         if wait_result == WAIT_OBJECT_0 {
             break;

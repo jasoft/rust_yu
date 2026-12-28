@@ -1750,12 +1750,12 @@ function scanDomainMeta(program: UiProgram) {
   ];
 }
 
-function ScanRadarCard({ isComplete, active, count, caption, areaText, sizeText }: {
-  isComplete: boolean; active: boolean; count: React.ReactNode; caption: string; areaText: string; sizeText: string;
+function ScanRadarCard({ isComplete, active, failed = false, count, caption, areaText, sizeText }: {
+  isComplete: boolean; active: boolean; failed?: boolean; count: React.ReactNode; caption: string; areaText: string; sizeText: string;
 }) {
   return (
     <div className="scan-radar">
-      <div className={`radar ${isComplete ? "done" : ""} ${active ? "" : "waiting"}`}>
+      <div className={`radar ${isComplete ? "done" : ""} ${failed ? "failed" : ""} ${!active || failed ? "waiting" : ""}`}>
         <div className="radar-sweep" />
         <span className="radar-dot one" />
         <span className="radar-dot two" />
@@ -1784,14 +1784,20 @@ function ScanDomainRow({ icon: Icon, title, path, hint, state, statusText, badge
   );
 }
 
-function ScanLogPanel({ logs, isComplete, doneText, runningText }: {
-  logs: string[]; isComplete: boolean; doneText: string; runningText: string;
+function ScanLogPanel({ logs, isComplete, failed = false, doneText, runningText, failedText }: {
+  logs: string[]; isComplete: boolean; failed?: boolean; doneText: string; runningText: string; failedText?: string;
 }) {
+  const statusIcon = failed
+    ? <TriangleAlert size={13} />
+    : isComplete
+      ? <Check size={13} />
+      : <Loader2 size={13} className="spinning" />;
+  const statusText = failed ? (failedText ?? t("app.message_108")) : isComplete ? doneText : runningText;
   return (
     <div className="scan-live-log card-surface">
       <div className="panel-title">
-        <span>{isComplete ? <Check size={13} /> : <Loader2 size={13} className="spinning" />}{t("app.message_148")}</span>
-        <strong>{isComplete ? doneText : runningText}</strong>
+        <span>{statusIcon}{t("app.message_148")}</span>
+        <strong>{statusText}</strong>
         <em>{t("uninstall.scan.log_count", { value0: logs.length })}</em>
       </div>
       <div className="scan-log-body">
@@ -1826,10 +1832,11 @@ function ScanStage({
   onExit: () => void;
   onContinue: () => void;
 }) {
+  const hasError = Boolean(error);
   const summaries = summarizeTraces(traces);
   const domains = scanDomainMeta(program);
-  const isComplete = status === "complete";
-  const scanActive = status === "scanning";
+  const isComplete = status === "complete" && !hasError;
+  const scanActive = status === "scanning" && !hasError;
   const uninstallerComplete = scanActive || isComplete;
   const uninstallerLabel = skipUninstaller
     ? t("uninstall.scan.uninstaller_skipped")
@@ -1857,17 +1864,19 @@ function ScanStage({
       ? t("app.message_136")
       : coverage.length > 0 ? `0 / ${coverage.length}` : "0 / 4";
   const sizeText = isComplete ? formatBytes(totalBytes) : scanActive ? t("app.message_144") : "—";
-  const radarCount = isComplete ? traces.length : scanActive ? "…" : <Package size={28} />;
-  const radarCaption = isComplete ? t("app.message_128") : scanActive ? t("app.message_129") : t("uninstall.scan.preparing");
-  const footerNote = !isComplete
-    ? processHint
-    : traces.length > 0
-      ? t("uninstall.scan.found_note", { value0: traces.length, value1: formatBytes(totalBytes) })
-      : t("uninstall.scan.zero_note");
+  const radarCount = hasError ? <TriangleAlert size={28} /> : isComplete ? traces.length : scanActive ? "…" : <Package size={28} />;
+  const radarCaption = hasError ? t("app.message_108") : isComplete ? t("app.message_128") : scanActive ? t("app.message_129") : t("uninstall.scan.preparing");
+  const footerNote = hasError
+    ? t("app.message_101")
+    : !isComplete
+      ? processHint
+      : traces.length > 0
+        ? t("uninstall.scan.found_note", { value0: traces.length, value1: formatBytes(totalBytes) })
+        : t("uninstall.scan.zero_note");
   return (
-    <div className={`page scan-page ${isComplete ? "scan-complete" : "scan-running"}`} data-testid="workflow-scan" data-scan-status={status}>
+    <div className={`page scan-page ${isComplete ? "scan-complete" : hasError ? "scan-failed" : "scan-running"}`} data-testid="workflow-scan" data-scan-status={hasError ? "failed" : status}>
       <SectionHeader icon={ShieldCheck} title={title} subtitle={subtitle} />
-      <div className={`scan-progress-bar phase-${status}${isComplete ? " complete" : ""}`} role="progressbar" aria-label={t("uninstall.scan.progress_label")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressValue}><span /></div>
+      <div className={`scan-progress-bar phase-${status}${isComplete ? " complete" : ""}${hasError ? " failed" : ""}`} role="progressbar" aria-label={t("uninstall.scan.progress_label")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressValue}><span /></div>
       {coverage.length > 0 && (
         <section className="trace-coverage card-surface" data-testid="deep-analysis-coverage" aria-label={t("traces.coverage.title")}>
           <strong>{t("traces.coverage.title")}</strong>
@@ -1883,9 +1892,9 @@ function ScanStage({
       {error && <div className="uninstall-error" role="alert"><TriangleAlert size={16} /><div><strong>{t("app.message_101")}</strong><span>{error}</span></div></div>}
       <div className="scan-scroll-content">
         <div className="scan-main">
-          <ScanRadarCard isComplete={isComplete} active={scanActive} count={radarCount} caption={radarCaption} areaText={areaText} sizeText={sizeText} />
+          <ScanRadarCard isComplete={isComplete} active={scanActive} failed={hasError} count={radarCount} caption={radarCaption} areaText={areaText} sizeText={sizeText} />
           <div className="scan-locations">
-            <h3>{t("uninstall.scan.workflow_title")} <span>{isComplete ? t("app.message_131") : scanActive ? t("app.message_132") : t("uninstall.scan.in_progress")}</span></h3>
+            <h3>{t("uninstall.scan.workflow_title")} <span>{hasError ? t("app.message_108") : isComplete ? t("app.message_131") : scanActive ? t("app.message_132") : t("uninstall.scan.in_progress")}</span></h3>
             <div data-testid="workflow-uninstaller-row" data-state={error ? "failed" : uninstallerComplete ? "done" : "active"} className={`uninstaller-row ${error ? "failed" : uninstallerComplete ? "done" : "active"}`}>
               <Package size={20} />
               <div><strong>{uninstallerLabel}</strong><span>{program.name}</span><small>{skipUninstaller ? t("uninstall.scan.deep_analysis_hint") : t("uninstall.scan.uninstaller_hint")}</small></div>
@@ -1910,7 +1919,7 @@ function ScanStage({
             })}
           </div>
         </div>
-        <ScanLogPanel logs={logs} isComplete={isComplete} doneText={t("app.message_149")} runningText={t("app.message_150")} />
+        <ScanLogPanel logs={logs} isComplete={isComplete} failed={hasError} doneText={t("app.message_149")} runningText={t("app.message_150")} failedText={t("app.message_108")} />
       </div>
       <div className="page-footnote">
         <Info size={15} />
