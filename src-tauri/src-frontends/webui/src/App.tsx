@@ -3061,6 +3061,7 @@ function SettingsPage({
           role="switch"
           aria-checked={developerModeEnabled}
           className={`settings-switch ${developerModeEnabled ? "on" : ""}`}
+          data-testid="developer-mode-toggle"
           onClick={() => onDeveloperModeChange(!developerModeEnabled)}
         >
           <span />
