@@ -47,6 +47,7 @@ vi.mock("@tauri-apps/api/window", () => ({
 }));
 
 import App from "../src/App";
+import { t } from "../src/i18n";
 import { useProgramsStore } from "../src/stores/programs";
 import { useBatchUninstallStore } from "../src/stores/batchUninstall";
 
@@ -298,8 +299,9 @@ describe("batch uninstall UI regressions", () => {
 
     // 隐藏弹窗后顶部“查看队列”仍可见
     fireEvent.click(view.container.querySelector(".batch-uninstall-modal > header button")!);
+    const viewQueueLabel = t("apps.batch.view_queue");
     const headerQueueBtn = [...view.container.querySelectorAll(".header-actions button")].find((btn) =>
-      btn.textContent?.includes("查看队列"),
+      btn.textContent?.includes(viewQueueLabel),
     );
     expect(headerQueueBtn).toBeTruthy();
 
@@ -433,8 +435,10 @@ describe("batch uninstall UI regressions", () => {
     const summaryText = view.container.querySelector('[data-testid="batch-outcome-summary"]')?.textContent ?? "";
     expect(summaryText).toContain("5.00 MB");
     expect(summaryText).toContain("2.00 KB");
-    expect(summaryText).toContain("2 / 1 项");
-    expect(view.container.querySelector('[data-testid="batch-backup-notice"]')?.textContent).toContain("1 个备份会话");
+    expect(summaryText).toContain(t("apps.batch.summary_residues_value", { value0: 2, value1: 1 }));
+    expect(view.container.querySelector('[data-testid="batch-backup-notice"]')?.textContent).toContain(
+      t("apps.batch.backup_notice_with_count", { value0: 1 }),
+    );
 
     // 点击审核残留，删完后点“返回批量结果”，不得跳出批量卸载弹窗
     fireEvent.click(view.container.querySelector(".batch-residue-link.primary")!);
@@ -446,11 +450,15 @@ describe("batch uninstall UI regressions", () => {
       fireEvent.click(view.container.querySelector('[data-testid="analysis-confirm-clean"]')!);
     });
     await waitFor(() => expect(view.container.querySelector('[data-testid="analysis-done"]')).toBeTruthy());
-    expect(view.container.querySelector('[data-testid="analysis-done"]')?.textContent).toContain("返回批量结果");
+    expect(view.container.querySelector('[data-testid="analysis-done"]')?.textContent).toContain(
+      t("apps.batch.back_to_batch"),
+    );
 
     fireEvent.click(view.container.querySelector('[data-testid="analysis-done"]')!);
     await waitFor(() => expect(view.container.querySelector(".batch-uninstall-modal")).toBeTruthy());
-    expect(view.container.querySelector('[data-testid="batch-backup-notice"]')?.textContent).toContain("2 个备份会话");
+    expect(view.container.querySelector('[data-testid="batch-backup-notice"]')?.textContent).toContain(
+      t("apps.batch.backup_notice_with_count", { value0: 2 }),
+    );
 
     // 点击“前往备份与恢复”直达备份中心
     fireEvent.click(view.container.querySelector('[data-testid="batch-open-backups"]')!);

@@ -541,7 +541,7 @@ fn scan_registry_key(
         Err(_) => return Ok(()),
     };
 
-    let key_name = path.split('\\').last().unwrap_or("");
+    let key_name = path.split('\\').next_back().unwrap_or("");
     if identity.matches_component(key_name) {
         let full_path = format!("{}\\{}", format_hkey(hkey), path);
         let description = if path.to_ascii_lowercase().contains("uninstall") {

@@ -278,8 +278,8 @@ pub fn ensure_running_as_administrator(
         AllocateAndInitializeSid(
             &nt_authority,
             2,
-            SECURITY_BUILTIN_DOMAIN_RID as u32,
-            DOMAIN_ALIAS_RID_ADMINS as u32,
+            SECURITY_BUILTIN_DOMAIN_RID,
+            DOMAIN_ALIAS_RID_ADMINS,
             0,
             0,
             0,

@@ -20,6 +20,32 @@ jobs:
         with:
           components: clippy
 
+      - name: Verify x64 MSVC toolchain
+        shell: pwsh
+        run: |
+          $rustc = Join-Path $env:USERPROFILE ".cargo\bin\rustc.exe"
+          $out = & $rustc -vV
+          $out
+          if (($out -join "`n") -notmatch "(?m)^host:\s*x86_64-pc-windows-msvc\s*$") {
+            throw "Expected x86_64-pc-windows-msvc host toolchain"
+          }
+
+      - name: Build Inno Setup test fixtures
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "Failed to install Inno Setup via Chocolatey" }
+          }
+          if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) {
+            throw "ISCC.exe not found at $iscc after install"
+          }
+          pwsh -NoProfile -ExecutionPolicy Bypass -File .resources/inno-legacy-test/Build-InnoLegacyFixture.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Build-InnoLegacyFixture.ps1 failed" }
+          pwsh -NoProfile -ExecutionPolicy Bypass -File .resources/inno-dirty-traces/Build-DirtyTracesFixture.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Build-DirtyTracesFixture.ps1 failed" }
+
       - name: Test Rust workspace
         run: cargo test --workspace --all-targets --locked
 
@@ -43,3 +69,93 @@ jobs:
 
       - name: Test, lint, and build WebUI
         run: pwsh -NoProfile -File tools/dev/Run-WebUiChecks.ps1 -Test -Lint -Build
+
+  fixtures-batch-e2e:
+    name: Windows Fixtures batch uninstall E2E
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          architecture: x64
+
+      - name: Verify x64 MSVC toolchain and WebView2 Runtime
+        shell: pwsh
+        run: |
+          $rustc = Join-Path $env:USERPROFILE ".cargo\bin\rustc.exe"
+          $out = & $rustc -vV
+          $out
+          if (($out -join "`n") -notmatch "(?m)^host:\s*x86_64-pc-windows-msvc\s*$") {
+            throw "Expected x86_64-pc-windows-msvc host toolchain"
+          }
+          $wv2Keys = @(
+            "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+            "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+          )
+          $wv2 = $wv2Keys | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { Get-ItemProperty -LiteralPath $_ -ErrorAction SilentlyContinue } | Select-Object -First 1
+          if ($null -eq $wv2 -or [string]::IsNullOrWhiteSpace($wv2.pv)) {
+            Write-Warning "WebView2 Runtime registry entry not found; Tauri may fail to launch."
+          } else {
+            Write-Host "WebView2 Runtime version: $($wv2.pv)"
+          }
+
+      - name: Install Node dependencies (Playwright, Tauri CLI, WebUI)
+        shell: pwsh
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw "Root npm ci failed" }
+          npm --prefix src-tauri ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw "src-tauri npm ci failed" }
+          npm --prefix src-tauri/src-frontends/webui ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw "WebUI npm ci failed" }
+
+      - name: Build Inno Setup test fixtures
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "Failed to install Inno Setup via Chocolatey" }
+          }
+          if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) {
+            throw "ISCC.exe not found at $iscc after install"
+          }
+          pwsh -NoProfile -ExecutionPolicy Bypass -File .resources/inno-legacy-test/Build-InnoLegacyFixture.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Build-InnoLegacyFixture.ps1 failed" }
+          pwsh -NoProfile -ExecutionPolicy Bypass -File .resources/inno-dirty-traces/Build-DirtyTracesFixture.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Build-DirtyTracesFixture.ps1 failed" }
+
+      - name: Prebuild rust-yu-tauri (x64 debug) and verify PE architecture
+        shell: pwsh
+        run: |
+          $env:PATH = "$(Join-Path $env:USERPROFILE '.cargo\bin');$env:PATH"
+          cargo build -p rust-yu-tauri --locked
+          if ($LASTEXITCODE -ne 0) { throw "cargo build -p rust-yu-tauri failed" }
+          $exe = "target\x86_64-pc-windows-msvc\debug\rust-yu-tauri.exe"
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+            throw "Expected executable not found: $exe"
+          }
+          $bytes = [IO.File]::ReadAllBytes($exe)
+          $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
+          $machine = [BitConverter]::ToUInt16($bytes, $peOffset + 4)
+          Write-Host ("PE machine for {0}: 0x{1:X4}" -f $exe, $machine)
+          if ($machine -ne 0x8664) {
+            throw ("Expected AMD64 (0x8664), got 0x{0:X4}" -f $machine)
+          }
+
+      - name: Install all fixtures and verify batch uninstall E2E
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File tools/test/Run-AllFixturesMatrixE2E.ps1 -Mode Batch -SkipElevation
+
+      - name: Upload batch uninstall E2E evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fixtures-batch-e2e-evidence
+          path: target/test-logs/all-fixtures-matrix/**
+          if-no-files-found: warn

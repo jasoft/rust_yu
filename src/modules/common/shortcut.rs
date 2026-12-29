@@ -277,33 +277,67 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn parse_shortcut_reads_unicode_lnk_via_native_com() {
-        let temp_dir =
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::{Interface, PCWSTR};
+        use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK};
+        use windows::Win32::System::Com::{
+            CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER,
+            COINIT_APARTMENTTHREADED,
+        };
+        use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+
+        fn to_wide(value: &std::ffi::OsStr) -> Vec<u16> {
+            value.encode_wide().chain(Some(0)).collect()
+        }
+
+        let raw_temp_dir =
             std::env::temp_dir().join(format!("rust-yu-shortcut-parse-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&temp_dir).expect("应能创建临时测试目录");
+        std::fs::create_dir_all(&raw_temp_dir).expect("应能创建临时测试目录");
+        // 规范化临时目录，避免 CI runner 的 8.3 短路径（RUNNER~1）与 ShellLink 解析出的长路径不一致。
+        let temp_dir = std::fs::canonicalize(&raw_temp_dir)
+            .map(|path| crate::modules::scanner::scope::strip_extended_prefix(&path))
+            .unwrap_or(raw_temp_dir);
         let target_exe = temp_dir.join("示例应用.exe");
         std::fs::write(&target_exe, b"fixture").expect("应能写入测试目标文件");
         let lnk_path = temp_dir.join("示例快捷方式.lnk");
 
-        let script = format!(
-            "$shell = New-Object -ComObject WScript.Shell; \
-             $s = $shell.CreateShortcut('{}'); \
-             $s.TargetPath = '{}'; \
-             $s.WorkingDirectory = '{}'; \
-             $s.Arguments = '--demo'; \
-             $s.Save()",
-            lnk_path.to_string_lossy().replace('\'', "''"),
-            target_exe.to_string_lossy().replace('\'', "''"),
-            temp_dir.to_string_lossy().replace('\'', "''"),
-        );
-        let output = crate::modules::common::text::new_hidden_powershell_command()
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-            .output()
-            .expect("应能调用 PowerShell 生成测试 .lnk");
+        // 直接使用原生 IShellLinkW + IPersistFile 写入 UTF-16 .lnk，避免英文 Windows CI
+        // （CP1252）下 WScript.Shell COM 窄字节路径把中文变成问号。
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let should_uninit = hr == S_OK || hr == S_FALSE;
         assert!(
-            output.status.success(),
-            "生成测试 .lnk 失败: {}",
-            String::from_utf8_lossy(&output.stderr)
+            should_uninit || hr == RPC_E_CHANGED_MODE,
+            "初始化 COM 失败: {hr:?}"
         );
+        {
+            let shell_link: IShellLinkW =
+                unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }
+                    .expect("创建 IShellLinkW 失败");
+            let wide_target = to_wide(target_exe.as_os_str());
+            let wide_working = to_wide(temp_dir.as_os_str());
+            let wide_args = to_wide(std::ffi::OsStr::new("--demo"));
+            let wide_lnk = to_wide(lnk_path.as_os_str());
+
+            unsafe {
+                shell_link
+                    .SetPath(PCWSTR(wide_target.as_ptr()))
+                    .expect("设置快捷方式目标失败");
+                shell_link
+                    .SetWorkingDirectory(PCWSTR(wide_working.as_ptr()))
+                    .expect("设置快捷方式工作目录失败");
+                shell_link
+                    .SetArguments(PCWSTR(wide_args.as_ptr()))
+                    .expect("设置快捷方式参数失败");
+                let persist_file: IPersistFile =
+                    shell_link.cast().expect("获取 IPersistFile 接口失败");
+                persist_file
+                    .Save(PCWSTR(wide_lnk.as_ptr()), true)
+                    .expect("保存测试 .lnk 失败");
+            }
+        }
+        if should_uninit {
+            unsafe { CoUninitialize() };
+        }
 
         let info = super::parse_shortcut(&lnk_path).expect("原生 COM 应能解析中文 .lnk");
         assert_eq!(info.shortcut_name, "示例快捷方式");

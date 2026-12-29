@@ -95,7 +95,7 @@ pub fn list_reports() -> Result<Vec<UninstallerReport>, UninstallerError> {
         })?;
         reports.push(report);
     }
-    reports.sort_by(|left, right| right.generated_at.cmp(&left.generated_at));
+    reports.sort_by_key(|left| std::cmp::Reverse(left.generated_at));
     Ok(reports)
 }
 

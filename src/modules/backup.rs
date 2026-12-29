@@ -568,7 +568,7 @@ pub fn list_sessions() -> Result<Vec<BackupSessionInfo>, UninstallerError> {
         };
         sessions.push(session_info(&session));
     }
-    sessions.sort_by(|left, right| right.created_at.cmp(&left.created_at));
+    sessions.sort_by_key(|left| std::cmp::Reverse(left.created_at));
     Ok(sessions)
 }
 
@@ -3053,7 +3053,7 @@ mod tests {
                 .items
                 .iter()
                 .any(|item| item.state == BackupItemState::RestoreFailed));
-            let _ = fs::remove_dir_all(target.parent().unwrap_or_else(|| storage_root.as_path()));
+            let _ = fs::remove_dir_all(target.parent().unwrap_or(storage_root.as_path()));
         });
     }
 

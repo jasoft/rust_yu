@@ -176,12 +176,12 @@ pub fn plan_force_uninstall(
                 candidate.is_critical || utils::is_critical_registry_path(&candidate.path);
             traces.push(candidate);
 
-            if traces.len() >= MAX_REGISTRY_CANDIDATES + 1 {
+            if traces.len() > MAX_REGISTRY_CANDIDATES {
                 break;
             }
         }
 
-        if traces.len() >= MAX_REGISTRY_CANDIDATES + 1 {
+        if traces.len() > MAX_REGISTRY_CANDIDATES {
             break;
         }
     }
@@ -670,7 +670,9 @@ mod tests {
         let path =
             std::env::temp_dir().join(format!("rust-yu-force-{name}-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&path).expect("测试目标目录应可创建");
-        path
+        // CI runner 的 TEMP 可能是 8.3 短路径（如 RUNNER~1），规范化后与
+        // plan_force_uninstall 返回的真实路径保持一致。
+        super::canonicalize_path(&path).unwrap_or(path)
     }
 
     #[test]
@@ -791,6 +793,8 @@ mod tests {
     }
 
     #[tokio::test]
+    // 与同步测试共享 std::sync::Mutex 串行隔离 RUST_YU_STORAGE_DIR，必须在 await 期间保持锁。
+    #[allow(clippy::await_holding_lock)]
     async fn cleaning_selected_explicit_target_removes_only_that_fixture() {
         // 清理会创建备份会话，必须隔离存储目录，避免测试污染用户真实的恢复中心。
         let _guard = crate::modules::lister::storage::TEST_STORAGE_ENV_LOCK

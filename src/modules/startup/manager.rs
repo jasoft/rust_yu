@@ -373,9 +373,9 @@ fn sort_items(items: &mut [StartupItem], sort_by: Option<&str>, descending: bool
         "source" => items.sort_by(|left, right| left.source.as_str().cmp(right.source.as_str())),
         "scope" => items.sort_by(|left, right| left.scope.as_str().cmp(right.scope.as_str())),
         "state" => {
-            items.sort_by(|left, right| state_rank(left.state).cmp(&state_rank(right.state)))
+            items.sort_by_key(|left| state_rank(left.state))
         }
-        _ => items.sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase())),
+        _ => items.sort_by_key(|left| left.name.to_lowercase()),
     }
 
     if descending {
@@ -544,7 +544,7 @@ mod tests {
         assert!(get_startup_item(&add_result.item.id, false).is_err());
 
         let hive = RegKey::predef(HKEY_CURRENT_USER);
-        hive.delete_subkey_all(&format!(r"Software\rust-yu-test\{}", suffix))
+        hive.delete_subkey_all(format!(r"Software\rust-yu-test\{}", suffix))
             .ok();
         std::fs::remove_dir_all(&storage_dir).ok();
         env::remove_var("RUST_YU_STARTUP_HKCU_RUN_PATH");

@@ -438,9 +438,7 @@ fn windows_apps_package_root(path: &Path, windows_apps_roots: &[PathBuf]) -> Opt
         return None;
     }
     let excess_depth = components.len().saturating_sub(index + 2);
-    let Some(package_root) = path.ancestors().nth(excess_depth) else {
-        return None;
-    };
+    let package_root = path.ancestors().nth(excess_depth)?;
     let is_real_windows_apps_root = windows_apps_roots.iter().any(|root| {
         package_root
             .parent()

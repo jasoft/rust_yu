@@ -716,7 +716,7 @@ pub fn list_sessions() -> Result<Vec<InstallMonitorSessionInfo>, UninstallerErro
             Err(error) => tracing::warn!("解析安装监控清单失败: {error}"),
         }
     }
-    sessions.sort_by(|left, right| right.created_at.cmp(&left.created_at));
+    sessions.sort_by_key(|left| std::cmp::Reverse(left.created_at));
     Ok(sessions)
 }
 
@@ -1084,7 +1084,7 @@ fn diff_snapshots(
             ));
         }
     }
-    changes.sort_by(|left, right| left.path.to_lowercase().cmp(&right.path.to_lowercase()));
+    changes.sort_by_key(|left| left.path.to_lowercase());
     changes
 }
 

@@ -6,10 +6,10 @@ pub fn list_msi_products() -> Result<Vec<InstalledProgram>, UninstallerError> {
     #[cfg(windows)]
     {
         let programs = super::registry::list_registry_programs()?;
-        return Ok(programs
+        Ok(programs
             .into_iter()
             .filter(|program| program.install_source == InstallSource::Msi)
-            .collect());
+            .collect())
     }
 
     #[cfg(not(windows))]

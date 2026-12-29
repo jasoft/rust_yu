@@ -315,6 +315,8 @@ mod tests {
     use std::fs;
 
     #[tokio::test]
+    // 与同步测试共享 std::sync::Mutex 串行隔离 RUST_YU_STORAGE_DIR。
+    #[allow(clippy::await_holding_lock)]
     async fn clean_file_records_backup_and_restore_can_recover_it() {
         let _guard = TEST_STORAGE_ENV_LOCK
             .lock()
@@ -367,6 +369,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn reviewed_cleanup_allows_confirmed_medium_confidence_target() {
         let _guard = TEST_STORAGE_ENV_LOCK
             .lock()
@@ -406,6 +409,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn reviewed_cleanup_removes_stale_uninstall_registry_entry() {
         let _guard = TEST_STORAGE_ENV_LOCK
             .lock()
@@ -482,6 +486,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn reviewed_cleanup_rejects_protected_shared_area() {
         let _guard = TEST_STORAGE_ENV_LOCK
             .lock()
@@ -532,6 +537,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn reviewed_cleanup_backs_up_deletes_and_restores_muicache_values() {
         let _guard = TEST_STORAGE_ENV_LOCK
             .lock()

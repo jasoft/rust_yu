@@ -191,7 +191,7 @@ impl UninstallKind {
 }
 
 /// 安装来源
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InstallSource {
     /// 注册表中的 Win32 安装程序
     #[serde(rename = "registry", alias = "Registry")]
@@ -204,13 +204,8 @@ pub enum InstallSource {
     Store,
     /// 未知来源
     #[serde(rename = "unknown", alias = "Unknown")]
+    #[default]
     Unknown,
-}
-
-impl Default for InstallSource {
-    fn default() -> Self {
-        InstallSource::Unknown
-    }
 }
 
 impl std::fmt::Display for InstallSource {
@@ -408,7 +403,7 @@ pub struct MetadataWarmupSummary {
 }
 
 /// 列表缓存状态
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ProgramListCacheState {
     pub cache_hit: bool,
     pub cache_valid: bool,
@@ -416,19 +411,6 @@ pub struct ProgramListCacheState {
     pub schema_version: u32,
     pub generated_at: Option<String>,
     pub reason: Option<String>,
-}
-
-impl Default for ProgramListCacheState {
-    fn default() -> Self {
-        Self {
-            cache_hit: false,
-            cache_valid: false,
-            refreshed: false,
-            schema_version: 0,
-            generated_at: None,
-            reason: None,
-        }
-    }
 }
 
 /// 列表查询参数

@@ -350,7 +350,7 @@ pub fn run_startup_bootstrap() -> bool {
 
 #[cfg(windows)]
 fn launch_with_runas(
-    executable: &PathBuf,
+    executable: &Path,
     force_target: Option<&str>,
     shortcut_target: Option<&str>,
     portable: bool,

@@ -7,15 +7,72 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 
 const ALL_FIXTURES = [
-  { id: "xplorer-msi", programName: "Xplorer" },
-  { id: "legacy-inno", programName: "RustYu Legacy Test App" },
-  { id: "inno-dirty", programName: "RustYu Dirty Traces Test App" },
-  { id: "deep-nsis-machine", programName: "RustYu Deep Scan Machine" },
-  { id: "deep-nsis-user", programName: "RustYu Deep Scan User" },
-  { id: "deep-nsis-sparse", programName: "RustYu Deep Scan Sparse" },
-  { id: "leftover-machine", programName: "RustYu Leftover Machine Fixture" },
-  { id: "leftover-user", programName: "RustYu Leftover User Fixture" },
-  { id: "leftover-sparse", programName: "RustYu Shared Helper" },
+  {
+    id: "xplorer-msi",
+    programName: "Xplorer",
+    installedKeys: [
+      "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{93CA8C7C-F9B0-4FA3-B0EE-7DFDE701112A}",
+      "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{93CA8C7C-F9B0-4FA3-B0EE-7DFDE701112A}",
+    ],
+  },
+  {
+    id: "legacy-inno",
+    programName: "RustYu Legacy Test App",
+    installedKeys: [
+      "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\rust_yu_legacy_test_app_is1",
+      "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\rust_yu_legacy_test_app_is1",
+    ],
+  },
+  {
+    id: "inno-dirty",
+    programName: "RustYu Dirty Traces Test App",
+    installedKeys: [
+      "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\rust_yu_dirty_traces_is1",
+      "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\rust_yu_dirty_traces_is1",
+    ],
+  },
+  {
+    id: "deep-nsis-machine",
+    programName: "RustYu Deep Scan Machine",
+    installedKeys: [
+      "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\RustYuDeepScanMachine",
+    ],
+  },
+  {
+    id: "deep-nsis-user",
+    programName: "RustYu Deep Scan User",
+    installedKeys: [
+      "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\RustYuDeepScanUser",
+    ],
+  },
+  {
+    id: "deep-nsis-sparse",
+    programName: "RustYu Deep Scan Sparse",
+    installedKeys: [
+      "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\RustYuDeepScanSparse",
+    ],
+  },
+  {
+    id: "leftover-machine",
+    programName: "RustYu Leftover Machine Fixture",
+    installedKeys: [
+      "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\RustYuLeftoverMachine",
+    ],
+  },
+  {
+    id: "leftover-user",
+    programName: "RustYu Leftover User Fixture",
+    installedKeys: [
+      "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\RustYuLeftoverUser",
+    ],
+  },
+  {
+    id: "leftover-sparse",
+    programName: "RustYu Shared Helper",
+    installedKeys: [
+      "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\RustYuLeftoverSparse",
+    ],
+  },
 ];
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -115,11 +172,28 @@ async function runSingleRound(page, fixtures) {
 }
 
 async function runBatchRound(page, fixtures) {
-  const round = { startedAt: new Date().toISOString(), installResults: [], selected: [], rows: [] };
+  const round = {
+    startedAt: new Date().toISOString(),
+    installResults: [],
+    selected: [],
+    rows: [],
+    postInstallMissingKeys: [],
+    remainingInstalledKeys: [],
+    remainingPrograms: [],
+  };
   await page.getByTestId("nav-developer").click();
   await page.getByTestId("developer-tools").waitFor({ state: "visible" });
   round.installResults = await installFixtures(page, fixtures, "batch");
   await screenshot(page, "batch-00-installed.png");
+
+  // 安装完成后直接核验 Windows ARP 注册表键，确保每个 fixture 确实已安装到位。
+  round.postInstallMissingKeys = fixtures
+    .filter((fixture) => !fixture.installedKeys.some((key) => registryKeyExists(key)))
+    .map((fixture) => ({ id: fixture.id, checkedKeys: fixture.installedKeys }));
+  if (round.postInstallMissingKeys.length > 0) {
+    await writeEvidence();
+    throw new Error(`批量阶段安装后缺少 ARP 注册表键：${JSON.stringify(round.postInstallMissingKeys)}`);
+  }
 
   await page.getByTestId("nav-apps").click();
   await refreshProgramList(page);
@@ -175,17 +249,55 @@ async function runBatchRound(page, fixtures) {
     })),
   );
 
-  // 关闭弹窗
+  // 关闭弹窗并强制刷新程序列表，校验卸载结果既反映在队列汇总也真实落盘到系统。
   await modal.locator("footer .secondary-button").click();
   await modal.waitFor({ state: "hidden", timeout: 15_000 }).catch(() => undefined);
 
-  const failedRows = round.rows.filter((r) => r.statusClass.includes("failed") || r.statusClass.includes("cancelled"));
+  await refreshProgramList(page);
+  await screenshot(page, "batch-04-after-refresh.png");
+
+  const failedRows = round.rows.filter((r) => !r.statusClass.includes("completed") || r.statusClass.includes("failed") || r.statusClass.includes("cancelled"));
   round.passedCount = round.rows.length - failedRows.length;
   round.failedCount = failedRows.length;
+
+  // 逐项核验 Windows ARP 卸载键已清除（与 developer.rs installed_keys 一致）。
+  round.remainingInstalledKeys = fixtures.flatMap((fixture) =>
+    fixture.installedKeys
+      .filter((key) => registryKeyExists(key))
+      .map((key) => ({ id: fixture.id, key })),
+  );
+
+  // 逐项核验刷新后的已安装程序列表中不再出现已卸载夹具。
+  for (const fixture of fixtures) {
+    await search.fill(fixture.programName);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const names = await page.locator(".rdg-row .program-grid-name-cell").allTextContents();
+    const stillVisible = names.some((name) => name.trim().toLowerCase() === fixture.programName.toLowerCase());
+    if (stillVisible) {
+      round.remainingPrograms.push({ id: fixture.id, programName: fixture.programName });
+    }
+  }
+  await search.fill("");
+
   round.completedAt = new Date().toISOString();
   await writeEvidence();
 
   assert.equal(round.rows.length, fixtures.length, "批量卸载队列行数必须等于选中夹具数量");
+  assert.equal(
+    round.failedCount,
+    0,
+    `批量卸载有 ${round.failedCount} 项未完成或失败：${JSON.stringify(failedRows)}`,
+  );
+  assert.deepEqual(
+    round.remainingInstalledKeys,
+    [],
+    `批量卸载后仍有夹具 ARP 卸载键残留：${JSON.stringify(round.remainingInstalledKeys)}`,
+  );
+  assert.deepEqual(
+    round.remainingPrograms,
+    [],
+    `批量卸载刷新后仍有夹具出现在程序列表中：${JSON.stringify(round.remainingPrograms)}`,
+  );
   return round;
 }
 
@@ -417,6 +529,15 @@ async function findProgramRow(page, name) {
     }));
     throw new Error(`未找到程序行 ${name}，页面诊断：${JSON.stringify(diagnostics)}`);
   }
+}
+
+function registryKeyExists(keyPath) {
+  const res = spawnSync("reg.exe", ["query", keyPath, "/reg:64"], {
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 15_000,
+  });
+  return res.status === 0;
 }
 
 function runFixturesOnlyCleanup() {

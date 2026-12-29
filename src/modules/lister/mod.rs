@@ -224,9 +224,10 @@ where
                 }
                 drop(tx);
 
-                let mut finished = 0usize;
-                for (index, status, message, updated_program) in rx {
-                    finished += 1;
+                for (finished, (index, status, message, updated_program)) in
+                    rx.into_iter().enumerate()
+                {
+                    let finished = finished + 1;
                     stats.processed += 1;
                     match status {
                         MetadataWarmupItemStatus::Updated => stats.updated += 1,
@@ -503,7 +504,7 @@ fn dedupe_and_sort(programs: &mut Vec<InstalledProgram>) {
         };
         seen.insert(identity)
     });
-    programs.sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
+    programs.sort_by_key(|left| left.name.to_lowercase());
 }
 
 #[cfg(test)]

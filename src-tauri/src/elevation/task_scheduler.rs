@@ -154,7 +154,7 @@ pub fn create_or_repair_current_user_task(
         use windows::Win32::System::TaskScheduler::{
             TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN,
         };
-        return with_service(|service| unsafe {
+        with_service(|service| unsafe {
             let root = service.GetFolder(&BSTR::from("\\")).map_err(|error| {
                 ElevationError::new(
                     ElevationErrorCode::ElevationTaskAccessDenied,
@@ -207,7 +207,7 @@ pub fn create_or_repair_current_user_task(
                 task_path: TASK_PATH.to_string(),
                 xml: definition.to_xml(),
             })
-        });
+        })
     }
     #[cfg(not(windows))]
     {
@@ -222,7 +222,7 @@ pub fn run_current_user_task() -> Result<(), ElevationError> {
     #[cfg(windows)]
     {
         use windows::core::BSTR;
-        return with_service(|service| unsafe {
+        with_service(|service| unsafe {
             let folder = service
                 .GetFolder(&BSTR::from(r"\Rust Yu"))
                 .map_err(|error| {
@@ -241,7 +241,7 @@ pub fn run_current_user_task() -> Result<(), ElevationError> {
                         error.to_string(),
                     )
                 })
-        });
+        })
     }
     #[cfg(not(windows))]
     {
@@ -253,7 +253,7 @@ pub fn remove_current_user_task() -> Result<(), ElevationError> {
     #[cfg(windows)]
     {
         use windows::core::BSTR;
-        return with_service(|service| unsafe {
+        with_service(|service| unsafe {
             let folder = match service.GetFolder(&BSTR::from(r"\Rust Yu")) {
                 Ok(folder) => folder,
                 Err(_) => return Ok(()),
@@ -266,7 +266,7 @@ pub fn remove_current_user_task() -> Result<(), ElevationError> {
                     error.to_string(),
                 )),
             }
-        });
+        })
     }
     #[cfg(not(windows))]
     {

@@ -55,12 +55,12 @@ pub fn pre_delete_check(trace: &Trace) -> Result<(), UninstallerError> {
                 ));
             }
         }
-        TraceType::File | TraceType::AppData | TraceType::Shortcut => {
-            if is_critical_path(&trace.path) {
-                return Err(UninstallerError::CriticalSystemItem(
-                    "不能删除关键系统目录".to_string(),
-                ));
-            }
+        TraceType::File | TraceType::AppData | TraceType::Shortcut
+            if is_critical_path(&trace.path) =>
+        {
+            return Err(UninstallerError::CriticalSystemItem(
+                "不能删除关键系统目录".to_string(),
+            ));
         }
         _ => {}
     }
@@ -283,7 +283,7 @@ fn components_end_with(components: &[String], suffix: &[&str]) -> bool {
 /// 通过 revalidate_shared_value_ownership 的归属证据兜底。
 fn key_components_match_container(components: &[String], suffix: &[&str]) -> bool {
     components_end_with(components, suffix)
-        || (components.len() >= suffix.len() + 1
+        || (components.len() > suffix.len()
             && components_end_with(&components[..components.len() - 1], suffix))
 }
 
@@ -477,7 +477,9 @@ fn decode_registry_value_text(value: &RegValue) -> String {
         | winreg::enums::REG_MULTI_SZ => {
             let units: Vec<u16> = value
                 .bytes
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
                 .collect();
             String::from_utf16_lossy(&units).to_lowercase()

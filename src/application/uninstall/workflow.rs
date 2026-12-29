@@ -503,8 +503,8 @@ fn fail_job_with_progress<T, F>(
 where
     F: FnMut(&UninstallEvent),
 {
-    if !job.phase.is_terminal() {
-        if transition(
+    if !job.phase.is_terminal()
+        && transition(
             job,
             UninstallPhase::Failed,
             UninstallEventPayload::Finished {
@@ -513,10 +513,9 @@ where
             },
         )
         .is_ok()
-        {
-            if let Some(event) = job.events.last() {
-                on_event(event);
-            }
+    {
+        if let Some(event) = job.events.last() {
+            on_event(event);
         }
     }
     Err(error)

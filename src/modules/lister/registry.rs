@@ -196,7 +196,9 @@ pub(crate) fn format_registry_value(value: &RegValue) -> String {
 
 fn decode_utf16_strings(bytes: &[u8]) -> Vec<String> {
     let units = bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
         .collect::<Vec<_>>();
     units
@@ -346,6 +348,16 @@ fn registry_value_is_non_empty(subkey: &RegKey, value_name: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// 获取特定程序的详细信息
+#[allow(dead_code)]
+pub fn get_program_info(name: &str) -> Result<Option<InstalledProgram>, UninstallerError> {
+    let programs = list_registry_programs()?;
+
+    Ok(programs
+        .into_iter()
+        .find(|p| p.name.to_lowercase().contains(&name.to_lowercase())))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -422,14 +434,4 @@ mod tests {
             "42"
         );
     }
-}
-
-/// 获取特定程序的详细信息
-#[allow(dead_code)]
-pub fn get_program_info(name: &str) -> Result<Option<InstalledProgram>, UninstallerError> {
-    let programs = list_registry_programs()?;
-
-    Ok(programs
-        .into_iter()
-        .find(|p| p.name.to_lowercase().contains(&name.to_lowercase())))
 }

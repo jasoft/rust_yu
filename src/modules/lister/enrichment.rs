@@ -367,17 +367,23 @@ fn decode_legacy_text(bytes: &[u8]) -> Option<String> {
 
     let value = if bytes.len() >= 4 {
         let utf16_bytes = bytes
-            .chunks_exact(2)
-            .take_while(|chunk| *chunk != [0, 0])
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .take_while(|chunk| **chunk != [0, 0])
             .flatten()
             .copied()
             .collect::<Vec<_>>();
         let utf16_units = utf16_bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
             .collect::<Vec<_>>();
         let zero_high_bytes = utf16_bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .filter(|chunk| chunk[1] == 0)
             .count();
         if !utf16_units.is_empty() && zero_high_bytes * 2 >= utf16_bytes.len().saturating_sub(2) {

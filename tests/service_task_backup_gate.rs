@@ -16,14 +16,14 @@ use rust_yu_lib::modules::backup::list_sessions;
 use rust_yu_lib::modules::cleaner::{clean_reviewed_traces, clean_traces};
 use rust_yu_lib::modules::scanner::models::{Confidence, Trace, TraceType};
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const STORAGE_ENV: &str = "RUST_YU_STORAGE_DIR";
 const GATE_MARKER: &str = "服务/计划任务尚不支持配置级备份与恢复";
 
 // 同进程内的三个测试都改写 RUST_YU_STORAGE_DIR，必须串行（与 lib 侧
 // TEST_STORAGE_ENV_LOCK 同理；跨进程由 cargo 的进程隔离保证）。
-static GATE_TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static GATE_TEST_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// 隔离 guard：构造时把存储指向 UUID 根，Drop 时恢复原值并清理测试根。
 /// 必须覆盖测试体整个 await 生命周期（持有到作用域结束即可），异常展开
@@ -110,7 +110,7 @@ fn fake_task_trace() -> Trace {
     .with_confidence(Confidence::High)
 }
 
-fn temp_file_trace(root: &PathBuf, name: &str) -> Trace {
+fn temp_file_trace(root: &Path, name: &str) -> Trace {
     let file = root.join(name);
     std::fs::write(&file, b"gate fixture").expect("应能写入测试文件");
     Trace::new(
@@ -123,9 +123,7 @@ fn temp_file_trace(root: &PathBuf, name: &str) -> Trace {
 
 #[tokio::test]
 async fn reviewed_cleanup_rejects_service_and_task_without_supported_backup() {
-    let _lock = GATE_TEST_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _lock = GATE_TEST_ENV_LOCK.lock().await;
     let previous = std::env::var_os(STORAGE_ENV);
     let before = default_storage_session_ids();
 
@@ -181,9 +179,7 @@ async fn reviewed_cleanup_rejects_service_and_task_without_supported_backup() {
 
 #[tokio::test]
 async fn backup_manifest_lands_in_isolated_root_and_default_storage_untouched() {
-    let _lock = GATE_TEST_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _lock = GATE_TEST_ENV_LOCK.lock().await;
     let previous = std::env::var_os(STORAGE_ENV);
     let before = default_storage_session_ids();
 
@@ -239,9 +235,7 @@ async fn backup_manifest_lands_in_isolated_root_and_default_storage_untouched() 
 
 #[tokio::test]
 async fn safe_defaults_cleanup_rejects_service_and_task_consistently() {
-    let _lock = GATE_TEST_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _lock = GATE_TEST_ENV_LOCK.lock().await;
     let previous = std::env::var_os(STORAGE_ENV);
     let before = default_storage_session_ids();
 
@@ -285,9 +279,7 @@ async fn safe_defaults_cleanup_rejects_service_and_task_consistently() {
 
 #[tokio::test]
 async fn backup_failure_blocks_everything_and_env_recovers_from_blocker() {
-    let _lock = GATE_TEST_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _lock = GATE_TEST_ENV_LOCK.lock().await;
     let previous = std::env::var_os(STORAGE_ENV);
     let before = default_storage_session_ids();
 

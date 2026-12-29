@@ -179,10 +179,9 @@ fn named_registry_value_count(full_path: &str) -> Option<usize> {
     let normalized = full_path.replace('/', "\\");
     let (root, subpath) = if let Some(path) = normalized.strip_prefix("HKLM\\") {
         (RegKey::predef(HKEY_LOCAL_MACHINE), path)
-    } else if let Some(path) = normalized.strip_prefix("HKCU\\") {
-        (RegKey::predef(HKEY_CURRENT_USER), path)
     } else {
-        return None;
+        let path = normalized.strip_prefix("HKCU\\")?;
+        (RegKey::predef(HKEY_CURRENT_USER), path)
     };
     let key = root.open_subkey(subpath).ok()?;
     Some(

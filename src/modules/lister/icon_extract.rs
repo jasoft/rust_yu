@@ -400,10 +400,10 @@ fn decode_image_bytes_best_frame(
     factory: &IWICImagingFactory,
     bytes: &[u8],
 ) -> Result<IWICBitmapSource, String> {
-    let mut owned = bytes.to_vec();
+    let owned = bytes.to_vec();
     let stream = unsafe { factory.CreateStream() }
         .map_err(|error| format!("创建 WIC 内存流失败: {error}"))?;
-    unsafe { stream.InitializeFromMemory(&mut owned) }
+    unsafe { stream.InitializeFromMemory(&owned) }
         .map_err(|error| format!("初始化 WIC 内存流失败: {error}"))?;
 
     let decoder = unsafe {

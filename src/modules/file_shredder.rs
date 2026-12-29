@@ -537,6 +537,8 @@ fn shred_file(
 
     if metadata.permissions().readonly() {
         let mut permissions = metadata.permissions();
+        // 仅在 Windows 上清除只读属性以便覆写删除，不涉及 Unix 的 world-writable 权限位。
+        #[allow(clippy::permissions_set_readonly_false)]
         permissions.set_readonly(false);
         fs::set_permissions(path, permissions)?;
     }

@@ -153,12 +153,12 @@ pub fn apply_action(
                 return Ok(vec![format!("设置 {} 为已启用", payload.value_name)]);
             }
 
-            if item.source == StartupSource::RegistryPolicyRun {
-                if item.state == StartupState::Disabled {
-                    restore_snapshot(snapshot)?;
-                    rollback::remove_disabled_entry(&item.id)?;
-                    return Ok(vec![format!("恢复策略启动项 {}", payload.value_name)]);
-                }
+            if item.source == StartupSource::RegistryPolicyRun
+                && item.state == StartupState::Disabled
+            {
+                restore_snapshot(snapshot)?;
+                rollback::remove_disabled_entry(&item.id)?;
+                return Ok(vec![format!("恢复策略启动项 {}", payload.value_name)]);
             }
 
             Err(StartupError::new(
@@ -628,12 +628,8 @@ fn build_configs() -> Vec<RegistrySourceConfig> {
     ]
 }
 
-fn approved_value_name(config: &RegistrySourceConfig, value_name: &str) -> String {
-    if config.approved_bucket.as_deref() == Some("Run32") {
-        value_name.to_string()
-    } else {
-        value_name.to_string()
-    }
+fn approved_value_name(_config: &RegistrySourceConfig, value_name: &str) -> String {
+    value_name.to_string()
 }
 
 fn hive_name(hive: HKEY) -> &'static str {
@@ -733,7 +729,7 @@ mod tests {
         assert_eq!(run_item.state, StartupState::Disabled);
         assert_eq!(policy_item.source, StartupSource::RegistryPolicyRun);
 
-        hive.delete_subkey_all(&format!(r"Software\rust-yu-test\{}", suffix))
+        hive.delete_subkey_all(format!(r"Software\rust-yu-test\{}", suffix))
             .ok();
         std::env::remove_var("RUST_YU_STARTUP_HKCU_RUN_PATH");
         std::env::remove_var("RUST_YU_STARTUP_HKCU_POLICY_RUN_PATH");
@@ -766,7 +762,7 @@ mod tests {
         let value: String = key.get_value("DemoAdd").expect("应能读取新增值");
         assert_eq!(value, r#""C:\Windows\System32\notepad.exe""#);
 
-        hive.delete_subkey_all(&format!(r"Software\rust-yu-test\{}", suffix))
+        hive.delete_subkey_all(format!(r"Software\rust-yu-test\{}", suffix))
             .ok();
         std::env::remove_var("RUST_YU_STARTUP_HKCU_RUN_PATH");
         std::env::remove_var("RUST_YU_STARTUP_APPROVED_HKCU_BASE");

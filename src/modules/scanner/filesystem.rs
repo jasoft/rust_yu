@@ -204,7 +204,7 @@ fn append_install_location_contents(
         // 只能是某个精确包目录。包内文件归当前 APP 所有，用户确认后可以清理；
         // 只有意外落到共享区域的路径才继续作为关键系统项保护。
         let app_owned_package_content =
-            is_within_specific_windows_apps_package_with_roots(path, &windows_apps_roots);
+            is_within_specific_windows_apps_package_with_roots(path, windows_apps_roots);
         let protected_package_content =
             !app_owned_package_content && is_protected_shared_path(path);
         let mut trace = Trace::new(
