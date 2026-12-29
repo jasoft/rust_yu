@@ -262,6 +262,9 @@ pub fn run() {
             add_startup_item,
             list_developer_fixtures,
             install_developer_fixtures,
+            check_for_updates,
+            download_update,
+            apply_update_and_restart,
         ])
         .run(tauri::generate_context!())
         .expect("启动 Tauri 应用时出错");

@@ -19,6 +19,7 @@ pub mod search;
 pub mod shortcut_uninstall;
 pub mod startup;
 pub mod uninstall;
+pub mod updater;
 
 pub use advanced::*;
 pub use backup::*;
@@ -40,3 +41,4 @@ pub use search::*;
 pub use shortcut_uninstall::*;
 pub use startup::*;
 pub use uninstall::*;
+pub use updater::*;

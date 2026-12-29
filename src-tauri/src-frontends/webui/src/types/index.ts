@@ -798,6 +798,48 @@ export interface ContextMenuStatus {
   command: string | null;
 }
 
+export type UpdateAssetKind = "exe" | "zip";
+
+export interface UpdateCheckResult {
+  has_update: boolean;
+  current_version: string;
+  latest_version: string;
+  release_name: string | null;
+  release_url: string;
+  release_notes: string;
+  published_at: string | null;
+  asset_name: string | null;
+  asset_size: number | null;
+  asset_kind: UpdateAssetKind | null;
+  download_url: string | null;
+  sha256_url: string | null;
+  sha256_digest: string | null;
+  can_auto_update: boolean;
+}
+
+export interface UpdateDownloadProgress {
+  phase: "downloading" | "verifying" | "extracting" | "ready" | "error";
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  percent: number | null;
+}
+
+export interface UpdateDownloadResult {
+  version: string;
+  exe_path: string;
+  sha256: string;
+  verified_sha256: boolean;
+}
+
+export interface DownloadUpdateRequest {
+  version: string;
+  download_url: string;
+  asset_name: string;
+  asset_kind: UpdateAssetKind;
+  expected_sha256: string | null;
+  sha256_url: string | null;
+}
+
 export type ShortcutResolutionMode = "direct" | "search";
 
 export type ShortcutMatchSource =

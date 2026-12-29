@@ -76,6 +76,9 @@ fn main() {
         "add_startup_item",
         "list_developer_fixtures",
         "install_developer_fixtures",
+        "check_for_updates",
+        "download_update",
+        "apply_update_and_restart",
     ];
     // GUI 本身必须在管理员令牌下运行；Windows 会在进入 Rust main 之前根据
     // requestedExecutionLevel=requireAdministrator 请求 UAC，拒绝时不会创建 WebView。

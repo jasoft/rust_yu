@@ -79,6 +79,9 @@
     "allow-plan-add-startup-item",
     "allow-add-startup-item",
     "allow-list-developer-fixtures",
-    "allow-install-developer-fixtures"
+    "allow-install-developer-fixtures",
+    "allow-check-for-updates",
+    "allow-download-update",
+    "allow-apply-update-and-restart"
   ]
 }

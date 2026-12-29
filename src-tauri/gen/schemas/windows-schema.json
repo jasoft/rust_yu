@@ -195,6 +195,12 @@
           "markdownDescription": "Enables the apply_startup_action command without any pre-configured scope."
         },
         {
+          "description": "Enables the apply_update_and_restart command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-apply-update-and-restart",
+          "markdownDescription": "Enables the apply_update_and_restart command without any pre-configured scope."
+        },
+        {
           "description": "Enables the cancel_install_monitor command without any pre-configured scope.",
           "type": "string",
           "const": "allow-cancel-install-monitor",
@@ -211,6 +217,12 @@
           "type": "string",
           "const": "allow-capture-hunter-target",
           "markdownDescription": "Enables the capture_hunter_target command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the check_for_updates command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-check-for-updates",
+          "markdownDescription": "Enables the check_for_updates command without any pre-configured scope."
         },
         {
           "description": "Enables the clean_browser_data command without any pre-configured scope.",
@@ -283,6 +295,12 @@
           "type": "string",
           "const": "allow-dismiss-uninstall",
           "markdownDescription": "Enables the dismiss_uninstall command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the download_update command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-download-update",
+          "markdownDescription": "Enables the download_update command without any pre-configured scope."
         },
         {
           "description": "Enables the execute_file_shred command without any pre-configured scope.",
@@ -627,6 +645,12 @@
           "markdownDescription": "Denies the apply_startup_action command without any pre-configured scope."
         },
         {
+          "description": "Denies the apply_update_and_restart command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-apply-update-and-restart",
+          "markdownDescription": "Denies the apply_update_and_restart command without any pre-configured scope."
+        },
+        {
           "description": "Denies the cancel_install_monitor command without any pre-configured scope.",
           "type": "string",
           "const": "deny-cancel-install-monitor",
@@ -643,6 +667,12 @@
           "type": "string",
           "const": "deny-capture-hunter-target",
           "markdownDescription": "Denies the capture_hunter_target command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the check_for_updates command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-check-for-updates",
+          "markdownDescription": "Denies the check_for_updates command without any pre-configured scope."
         },
         {
           "description": "Denies the clean_browser_data command without any pre-configured scope.",
@@ -715,6 +745,12 @@
           "type": "string",
           "const": "deny-dismiss-uninstall",
           "markdownDescription": "Denies the dismiss_uninstall command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the download_update command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-download-update",
+          "markdownDescription": "Denies the download_update command without any pre-configured scope."
         },
         {
           "description": "Denies the execute_file_shred command without any pre-configured scope.",

@@ -56,6 +56,7 @@ import { useTauriEvent } from "./hooks/useTauriEvent";
 import { useForceUninstallStore } from "./stores/forceUninstall";
 import { useShortcutUninstallStore } from "./stores/shortcutUninstall";
 import { useBatchUninstallStore } from "./stores/batchUninstall";
+import { useUpdaterStore } from "./stores/updater";
 import { StartupManager } from "./components/StartupManager";
 import { CleanerPage } from "./components/CleanerPage";
 import { FileShredderPage } from "./components/FileShredderPage";
@@ -69,6 +70,7 @@ import { CleanupSafetyRules } from "./components/CleanupSafetyRules";
 import { SoftwareInventoryComparison } from "./components/SoftwareInventoryComparison";
 import { TracePanel } from "./components/TracePanel";
 import { AboutPage } from "./components/AboutPage";
+import { UpdateDialog } from "./components/UpdateDialog";
 import { DeveloperToolsPage } from "./components/DeveloperToolsPage";
 import { getDeveloperModeEnabled, setDeveloperModeEnabled } from "./lib/developerMode";
 import { getUninstallFailureMessage } from "./components/uninstall/uninstallFeedback";
@@ -100,6 +102,7 @@ import type {
   Trace,
   UninstallJobEvent,
   UninstallJob,
+  UpdateDownloadProgress,
 } from "./types";
 import {
   DataGrid,
@@ -499,6 +502,18 @@ export default function App() {
     };
     window.addEventListener("keydown", handlePreviewShortcut);
     return () => window.removeEventListener("keydown", handlePreviewShortcut);
+  }, []);
+
+  useTauriEvent<UpdateDownloadProgress>("update:download-progress", (payload) => {
+    useUpdaterStore.getState().setProgress(payload);
+  });
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    const timer = window.setTimeout(() => {
+      void useUpdaterStore.getState().checkForUpdates({ silent: true, autoDownload: true });
+    }, 1500);
+    return () => window.clearTimeout(timer);
   }, []);
 
   useTauriEvent<UninstallJobEvent>("uninstall-job-progress", (payload) => {
@@ -1179,6 +1194,7 @@ export default function App() {
         onHunter={captureHunterTarget}
         onClose={closeForceUninstall}
       />}
+      <UpdateDialog />
     </div>
   );
 }
