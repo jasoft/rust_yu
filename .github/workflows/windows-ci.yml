@@ -1,0 +1,42 @@
+name: Windows CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Windows tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          architecture: x64
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Test Rust workspace
+        run: cargo test --workspace --all-targets --locked
+
+      - name: Lint Rust workspace
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Install WebUI dependencies
+        run: npm ci
+        working-directory: src-tauri/src-frontends/webui
+
+      - name: Test, lint, and build WebUI
+        run: pwsh -NoProfile -File tools/dev/Run-WebUiChecks.ps1 -Test -Lint -Build
